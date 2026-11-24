@@ -106,6 +106,37 @@ func TestEverythingComesBackDown(t *testing.T) {
 	}
 }
 
+// The kick is a reach plus a cone, with a point-blank exemption so that running
+// past something does not lose it.
+func TestKickReach(t *testing.T) {
+	place := func(t *testing.T, dist float64, behind bool) bool {
+		t.Helper()
+		w, p, pr := newTestWorld(t)
+		up := p.up()
+		north := facing(0, up)
+		dir := up.Mul(math.Cos(dist / PlanetR)).Add(north.Mul(math.Sin(dist / PlanetR))).Norm()
+		if behind {
+			dir = up.Mul(math.Cos(dist / PlanetR)).Sub(north.Mul(math.Sin(dist / PlanetR))).Norm()
+		}
+		pr.pos = dir.Mul(groundRadius(dir, PropR))
+		_, id, _ := w.findTarget(p, north, up)
+		return id == pr.Idx
+	}
+
+	if !place(t, 2.0, false) {
+		t.Fatal("a prop 2m ahead should be kickable")
+	}
+	if place(t, 4.0, false) {
+		t.Fatal("a prop 4m ahead should be out of reach")
+	}
+	if !place(t, 0.8, true) {
+		t.Fatal("a prop you are standing on should be kickable from any side")
+	}
+	if place(t, 2.0, true) {
+		t.Fatal("a prop 2m behind should not be kickable")
+	}
+}
+
 func TestGravityPullsBodiesDown(t *testing.T) {
 	w, p, _ := newTestWorld(t)
 	p.pos = p.up().Mul(PlanetR + 20)

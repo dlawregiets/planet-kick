@@ -16,8 +16,9 @@ const (
 	RunSpeed   = 9.0  // top run speed
 	AirControl = 6.0  // how hard you can steer while flying (m/s^2)
 	JumpSpeed  = 11.0 // upward pop off the ground
-	KickRange  = 8.0  // reach of a kick
+	KickRange  = 2.5  // reach of a kick: you have to be right up against it
 	KickCone   = 0.45 // cos of the half angle of the kick cone
+	KickTouch  = 1.2  // inside this range you are standing on it, facing is free
 	MaxKick    = 30.0 // kick speed at full charge, full sprint, perfect timing
 	ChargeTime = 0.9  // seconds empty -> full (the bar ping-pongs)
 	SweetLo    = 0.85 // charge above this is a perfect kick
@@ -496,7 +497,8 @@ func (w *World) findTarget(p *Player, fwd, up V3) (*body, int, bool) {
 		if l > bestD || l < 1e-6 {
 			return
 		}
-		if d.Mul(1/l).Dot(fwd) < KickCone {
+		// point blank: you ran into it, so being turned away should not matter
+		if l > KickTouch && d.Mul(1/l).Dot(fwd) < KickCone {
 			return
 		}
 		best, bestD, bestID, bestPl = b, l, id, isPlayer

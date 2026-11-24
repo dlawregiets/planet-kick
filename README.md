@@ -63,6 +63,9 @@ internal/store/store.go     Store interface + sqlite implementation (WAL, one wr
   allowed past 80% of escape velocity at its current altitude, so whatever you
   kick always comes back. Grounded bodies snap to the surface and keep only
   tangent velocity, which is why you can run around the globe.
+- **Reach** is 2.5m (centre to centre) inside a ~63 degree cone, so you have to
+  be right up against something. Inside 1.2m the cone is ignored — running into
+  a prop and releasing is always a hit, whichever way you are facing.
 - **Kick power** = `MaxKick * charge * (0.3 + 0.7 * run) * timing`. `timing` is
   1.5 inside the sweet spot, down to 0.45 for a half-charged tap. Holding the
   kick makes the bar ping-pong, so you can overshoot the green.
@@ -80,6 +83,24 @@ go test ./...
 
 The tests cover kick scaling, gravity, the orbit clamp (kicking something over
 and over must still bring it down) and the snapshot's dirty-prop filter.
+
+## Performance
+
+Targeted at tablets, which are fill-rate bound:
+
+- The canvas resolution adapts. It starts at `min(devicePixelRatio, 2)` and walks
+  down `[2, 1.75, 1.5, 1.25, 1, 0.85, 0.75]` when the average frame time stays
+  over 20ms for two 400ms windows. It never steps back up, so it cannot oscillate.
+- Rendering follows the compositor's own cadence (no frame skipping), and
+  MSAA is off: tile-based mobile GPUs pay for the extra samples in bandwidth.
+  There is no scene fog (nothing in this scene was within its range).
+- Toon materials are shared per colour — props used to create one material each
+  (309 materials, now 26).
+- HUD elements are cached and only written when their value changes; idle frames
+  touch no DOM at all.
+- `?stats` puts an fps / frame-ms / js-ms / buffer-size / draw-call readout in
+  the corner. If `js` is small but fps is low, the device is GPU-bound; if `js`
+  is large, it is CPU- or software-rendering bound.
 
 ## Known shortcuts
 
