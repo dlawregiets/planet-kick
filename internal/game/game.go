@@ -109,8 +109,10 @@ type Prop struct {
 	Kind    string
 	Scale   float64
 	Spawn   V3
-	hop     bool // animals wander on their own
-	hopT    float64
+	animal  bool // wanders around on its own
+	walking bool
+	walkT   float64
+	heading V3
 	settleT float64
 	dirty   bool // moved since the last broadcast
 	body
@@ -176,21 +178,21 @@ func yawOf(dir, up V3) float64 {
 // --- props ---------------------------------------------------------------
 
 var propKinds = []struct {
-	kind  string
-	n     int
-	hop   bool
-	rest  float64
-	hitR  float64 // collision radius at scale 1
-	solid bool    // small things you are meant to run through
+	kind   string
+	n      int
+	animal bool
+	rest   float64
+	hitR   float64 // collision radius at scale 1
+	solid  bool    // small things you are meant to run through
 }{
-	{"tree", 26, false, 0, 0.28, true},
-	{"bush", 20, false, 0.15, 0.55, true},
-	{"rock", 14, false, 0, 0.5, true},
-	{"mushroom", 18, false, 0.2, 0.28, false},
-	{"flower", 26, false, 0.1, 0.15, false},
-	{"ball", 8, false, 0.65, 0.36, true},
-	{"sheep", 6, true, 0, 0.5, false},
-	{"pig", 6, true, 0, 0.45, false},
+	{"tree", 26, false, 0, 0.42, true},
+	{"bush", 20, false, 0.15, 0.72, true},
+	{"rock", 14, false, 0, 0.6, true},
+	{"mushroom", 18, false, 0.2, 0.32, false},
+	{"flower", 26, false, 0.1, 0.2, false},
+	{"ball", 8, false, 0.65, 0.48, true},
+	{"sheep", 6, true, 0, 0.62, false},
+	{"pig", 6, true, 0, 0.58, false},
 }
 
 func kindHitR(kind string) float64 {
@@ -213,12 +215,12 @@ func (w *World) genProps() {
 			dirs = append(dirs, dir)
 			s := 0.8 + w.rng.Float64()*0.5
 			w.Props = append(w.Props, &Prop{
-				Idx:   len(w.Props) + 1, // 0 means "no target" on the wire
-				Kind:  pk.kind,
-				Scale: s,
-				Spawn: dir.Mul(groundRadius(dir, PropR)),
-				hop:   pk.hop,
-				hopT:  1 + w.rng.Float64()*4,
+				Idx:    len(w.Props) + 1, // 0 means "no target" on the wire
+				Kind:   pk.kind,
+				Scale:  s,
+				Spawn:  dir.Mul(groundRadius(dir, PropR)),
+				animal: pk.animal,
+				walkT:  w.rng.Float64() * 3,
 				body: body{
 					pos:      dir.Mul(groundRadius(dir, PropR)),
 					yaw:      w.rng.Float64() * 2 * math.Pi,
@@ -442,21 +444,44 @@ func (w *World) stepPlayer(p *Player, dt float64) {
 	}
 }
 
-func (w *World) stepProp(pr *Prop, dt float64) {
-	up := pr.up()
-	if pr.grounded && pr.hop && pr.lastKick == 0 {
-		pr.hopT -= dt
-		if pr.hopT <= 0 {
-			pr.hopT = 2 + w.rng.Float64()*4
+// AnimalWalk is how fast the critters amble around.
+const AnimalWalk = 1.7
+
+// walkAnimal alternates between wandering in a straight line and stopping to
+// graze. It never leaves the ground, so the client can swing its legs.
+func (w *World) walkAnimal(pr *Prop, up V3, dt float64) {
+	pr.walkT -= dt
+	if pr.walkT <= 0 {
+		pr.walkT = 2.5 + w.rng.Float64()*5
+		pr.walking = !pr.walking
+		if pr.walking {
 			east, north := frame(up)
-			a := w.rng.Float64() * 2 * math.Pi
-			dir := north.Mul(math.Cos(a)).Add(east.Mul(math.Sin(a)))
-			pr.vel = dir.Mul(2.5).Add(up.Mul(4.5))
-			pr.yaw = a
-			pr.grounded = false
+			for attempt := 0; attempt < 8; attempt++ {
+				a := w.rng.Float64() * 2 * math.Pi
+				dir := north.Mul(math.Cos(a)).Add(east.Mul(math.Sin(a)))
+				// do not stroll into a lake
+				ahead := up.Mul(math.Cos(3 / PlanetR)).Add(dir.Mul(math.Sin(3 / PlanetR))).Norm()
+				if !inWater(ahead) {
+					pr.heading = dir
+					break
+				}
+			}
 		}
 	}
-	if pr.grounded {
+	if !pr.walking {
+		pr.vel = V3{}
+		return
+	}
+	pr.yaw = yawOf(pr.heading, up)
+	pr.vel = pr.heading.Mul(AnimalWalk)
+}
+
+func (w *World) stepProp(pr *Prop, dt float64) {
+	up := pr.up()
+	if pr.grounded && pr.animal && pr.lastKick == 0 {
+		w.walkAnimal(pr, up, dt)
+	}
+	if pr.grounded && !pr.animal {
 		pr.vel = pr.vel.Mul(math.Max(0, 1-4*dt))
 		if pr.vel.Len() < 0.02 {
 			pr.vel = V3{}
@@ -468,7 +493,8 @@ func (w *World) stepProp(pr *Prop, dt float64) {
 	}
 	if pr.grounded {
 		pr.settleT += dt
-		if pr.settleT > RespawnT {
+		// animals roam where they like; only kicked-about props go home again
+		if !pr.animal && pr.settleT > RespawnT {
 			pr.pos = pr.Spawn
 			pr.vel = V3{}
 			pr.settleT = 0
@@ -629,14 +655,24 @@ func (w *World) findTarget(p *Player, fwd, up V3) (*body, int, bool) {
 	try := func(b *body, id int, isPlayer bool) {
 		d := b.pos.Sub(p.pos)
 		l := d.Len()
-		if l > bestD || l < 1e-6 {
+		if l < 1e-6 {
+			return
+		}
+		// Props are hit on their edge, players at their centre: reaching a
+		// rock, a ball or a sheep is easier because the body has some size,
+		// while player-to-player reach is the plain distance it always was.
+		edge := 0.0
+		if !isPlayer {
+			edge = b.hitR
+		}
+		if l-edge > bestD {
 			return
 		}
 		// point blank: you ran into it, so being turned away should not matter
-		if l > KickTouch && d.Mul(1/l).Dot(fwd) < KickCone {
+		if l > KickTouch+edge && d.Mul(1/l).Dot(fwd) < KickCone {
 			return
 		}
-		best, bestD, bestID, bestPl = b, l, id, isPlayer
+		best, bestD, bestID, bestPl = b, l-edge, id, isPlayer
 	}
 	for _, id := range w.order {
 		if id == p.ID {

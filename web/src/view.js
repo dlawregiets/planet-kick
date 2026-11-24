@@ -169,11 +169,16 @@ function quadruped(s, bodyCol, headCol, snout) {
     sn.position.set(0, 0.66 * s, -0.64 * s);
     g.add(sn);
   }
+  const legs = [];
   for (const [x, z] of [[-0.3, -0.16], [0.3, -0.16], [-0.3, 0.16], [0.3, 0.16]]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12 * s, 0.3 * s, 0.12 * s), toon(headCol));
-    leg.position.set(x * s, 0.15 * s, z * s);
+    const geo = new THREE.BoxGeometry(0.12 * s, 0.3 * s, 0.12 * s);
+    geo.translate(0, -0.15 * s, 0); // pivot at the hip so it can swing
+    const leg = new THREE.Mesh(geo, toon(headCol));
+    leg.position.set(x * s, 0.3 * s, z * s);
     g.add(leg);
+    legs.push(leg);
   }
+  g.userData.legs = legs;
   return g;
 }
 
@@ -368,7 +373,7 @@ export function createView(canvas) {
     // no sample yet: the buffer fills from the first snapshot, on its clock
     const e = {
       mesh: g, h, yaw: d.y, pos, tgt: pos.clone(), placed: pos.clone(),
-      buf: [], air: 0, grounded: true,
+      buf: [], air: 0, grounded: true, legs: inner.userData.legs || null,
     };
     props.set(d.i, e);
     placeProp(e);
@@ -386,6 +391,18 @@ export function createView(canvas) {
     // exactly on the surface, not floating at the centre
     e.mesh.position.copy(e.pos).addScaledVector(up, -propR)
       .add(new THREE.Vector3(0, e.h / 2, 0).applyQuaternion(q));
+
+    // wandering animals get a walk cycle: diagonal pairs, swinging from the hip
+    if (e.legs) {
+      const moving = e.pos.distanceToSquared(e.placed) > 1e-8;
+      const t = performance.now() * 0.009;
+      const swing = moving ? 0.55 : 0;
+      for (let i = 0; i < e.legs.length; i++) {
+        const leg = e.legs[i];
+        const target = swing ? Math.sin(t + (i === 0 || i === 3 ? 0 : Math.PI)) * swing : 0;
+        leg.rotation.x += (target - leg.rotation.x) * 0.4;
+      }
+    }
   }
 
   function addPlayer(id) {
@@ -567,8 +584,9 @@ export function createView(canvas) {
   function update(dt, rt) {
     for (const e of props.values()) {
       sampleBuf(e.buf, rt, e.pos);
-      // planted props need no work; anything flying or tumbling is re-placed
-      if (e.grounded && e.pos.distanceToSquared(e.placed) < 1e-8) continue;
+      // planted props need no work; anything flying, tumbling or walking is
+      // re-placed (animals need it every frame to keep the walk cycle going)
+      if (!e.legs && e.grounded && e.pos.distanceToSquared(e.placed) < 1e-8) continue;
       placeProp(e);
       e.placed.copy(e.pos);
     }

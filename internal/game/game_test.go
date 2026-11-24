@@ -137,6 +137,51 @@ func TestKickReach(t *testing.T) {
 	}
 }
 
+// Objects are hit on their edge, players at their centre. A prop just past the
+// plain reach is still in its hit box; another player there is not.
+func TestTargetEdgePadding(t *testing.T) {
+	at := func(up, north V3, dist float64) V3 {
+		dir := up.Mul(math.Cos(dist / PlanetR)).Add(north.Mul(math.Sin(dist / PlanetR))).Norm()
+		return dir.Mul(groundRadius(dir, PropR))
+	}
+
+	t.Run("prop", func(t *testing.T) {
+		w, p, pr := newTestWorld(t)
+		up := p.up()
+		pr.pos = at(up, facing(0, up), KickRange+pr.hitR*0.5)
+		if _, id, _ := w.findTarget(p, facing(0, up), up); id != pr.Idx {
+			t.Fatalf("a prop %.2f past plain reach is inside its hit box", pr.hitR*0.5)
+		}
+		pr.pos = at(up, facing(0, up), KickRange+pr.hitR+0.2)
+		if _, id, _ := w.findTarget(p, facing(0, up), up); id == pr.Idx {
+			t.Fatal("a prop well past its edge must be out of reach")
+		}
+	})
+
+	t.Run("player", func(t *testing.T) {
+		w, p, _ := newTestWorld(t)
+		w.Props = nil
+		up := p.up()
+		north := facing(0, up)
+		q, err := w.AddPlayer("other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		put := func(dist float64) {
+			dir := up.Mul(math.Cos(dist / PlanetR)).Add(north.Mul(math.Sin(dist / PlanetR))).Norm()
+			q.pos = dir.Mul(groundRadius(dir, q.radius))
+		}
+		put(KickRange - 0.3)
+		if _, id, _ := w.findTarget(p, north, up); id != q.ID {
+			t.Fatal("a player inside the reach should be kickable")
+		}
+		put(KickRange + 0.3)
+		if _, id, _ := w.findTarget(p, north, up); id == q.ID {
+			t.Fatal("player reach must stay the plain centre distance")
+		}
+	})
+}
+
 // A solid prop is an obstacle: walking into a tree must not slide you through.
 func TestSolidPropsBlockThePlayer(t *testing.T) {
 	w, p, _ := newTestWorld(t)
@@ -252,6 +297,45 @@ func TestChainHitPuntsAndScores(t *testing.T) {
 	}
 	if chained == 0 {
 		t.Fatal("no chain event for the client")
+	}
+}
+
+// Animals amble around on their own, feet on the ground, and never wander into
+// a lake.
+func TestAnimalsWalk(t *testing.T) {
+	w := NewWorld(3)
+	var sheep *Prop
+	for _, pr := range w.Props {
+		if pr.animal {
+			sheep = pr
+			break
+		}
+	}
+	if sheep == nil {
+		t.Fatal("no animals on the planet")
+	}
+
+	start := sheep.pos
+	walked := 0.0
+	for i := 0; i < TickRate*20; i++ {
+		before := sheep.pos
+		w.Step(1.0 / TickRate)
+		if !sheep.grounded {
+			t.Fatal("an animal left the ground while walking")
+		}
+		if inWater(sheep.up()) {
+			t.Fatal("an animal walked into a lake")
+		}
+		walked += sheep.pos.Sub(before).Len()
+	}
+	if walked < 2 {
+		t.Fatalf("animal barely moved in 20s: %v", walked)
+	}
+	if sheep.pos.Sub(start).Len() < 1 {
+		t.Fatal("animal wandered away then came back without walking anywhere")
+	}
+	if math.Abs(sheep.pos.Len()-groundRadius(sheep.up(), PropR)) > 0.05 {
+		t.Fatalf("animal is floating or sunk: r=%v", sheep.pos.Len())
 	}
 }
 

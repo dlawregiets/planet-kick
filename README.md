@@ -72,6 +72,11 @@ internal/store/store.go     Store interface + sqlite implementation (WAL, one wr
   allowed past 80% of escape velocity at its current altitude, so whatever you
   kick always comes back. Grounded bodies snap to the surface and keep only
   tangent velocity, which is why you can run around the globe.
+- **Animals** (sheep, pigs) wander: the server walks them along the surface at
+  1.7 m/s, alternating between heading off in a random direction and stopping to
+  graze, and never picks a heading into a lake. They stay on the ground, so the
+  client swings their legs in diagonal pairs; they never respawn home, unlike
+  kicked props.
 - **Collision.** Trees, bushes, rocks and balls are solid (measured as a
   cylinder: a prop has to be within `TouchHeight` of your own height to count,
   otherwise one on the far side of the planet has a tangential gap of ~0 and
@@ -84,9 +89,15 @@ internal/store/store.go     Store interface + sqlite implementation (WAL, one wr
 - **Chain hits.** A kicked object (or player) that flies into anything else
   knocks it away and pays the kicker `40 + speed * 1.5`; the struck object gets
   no claim on the kick, so points never double up. One impact per body per 0.2s.
-- **Reach** is 2.5m (centre to centre) inside a ~63 degree cone, so you have to
-  be right up against something. Inside 1.2m the cone is ignored — running into
-  a prop and releasing is always a hit, whichever way you are facing.
+- **Reach** is 2.5m inside a ~63 degree cone. Props are measured to their
+  *edge*, so a rock, ball or sheep you can see yourself touching is in range
+  (a bush at full size reaches ~3.4m); players are measured centre to centre,
+  so player-to-player distance is unchanged. 1.2m from the surface ignores the
+  cone — running into something and releasing is always a hit, whichever way
+  you are facing.
+- **Hit boxes** on props are the collision radius, and they are generously
+  padded: a tree stops you 0.92m from its trunk, a bush 1.2m. Players keep
+  their 0.5m radius, so bodies do not block from further away than before.
 - **Kick power** = `MaxKick * charge * (0.3 + 0.7 * run) * timing`. `timing` is
   1.5 inside the sweet spot, down to 0.45 for a half-charged tap. Holding the
   kick makes the bar ping-pong, so you can overshoot the green.
