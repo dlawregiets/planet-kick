@@ -37,8 +37,16 @@ const PAL = {
   sky: 0x0a0e22,
 };
 
+// One shared material per colour: 300 unique materials is 300 state changes
+// per frame, and on mobile GPUs that is most of the draw cost.
+const toonCache = new Map();
 function toon(color) {
-  return new THREE.MeshToonMaterial({ color, gradientMap: GRAD });
+  let m = toonCache.get(color);
+  if (!m) {
+    m = new THREE.MeshToonMaterial({ color, gradientMap: GRAD });
+    toonCache.set(color, m);
+  }
+  return m;
 }
 
 function flat(geo) {
@@ -46,6 +54,11 @@ function flat(geo) {
   g.computeVertexNormals();
   return g;
 }
+
+// Resolution ladder. Starting at 2 keeps desktops crisp; a slow device walks
+// down this list until the frame budget fits. The last two steps also help
+// budget tablets that only have a 1x screen.
+const DPR_STEPS = [2, 1.75, 1.5, 1.25, 1, 0.85, 0.75, 0.6, 0.5];
 
 const UP = new THREE.Vector3(0, 1, 0);
 const _upv = new THREE.Vector3();
@@ -177,12 +190,16 @@ const KIND = {
 // ---- the view ------------------------------------------------------------
 
 export function createView(canvas) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  // No MSAA on touch devices: tile-based mobile GPUs pay for the extra samples
+  // in bandwidth, and the resolution ladder already supersamples on fast ones.
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  const renderer = new THREE.WebGLRenderer({
+    canvas, antialias: !coarse, powerPreference: 'high-performance',
+  });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, DPR_STEPS[0]));
   renderer.setClearColor(PAL.sky, 1);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(PAL.sky, 260, 620);
 
   const camera = new THREE.PerspectiveCamera(55, 1, 0.4, 3000);
 
@@ -254,16 +271,17 @@ export function createView(canvas) {
   }
 
   function makePlayer(id) {
-    const col = new THREE.Color(PLAYER_COLS[(Math.max(id, 1) - 1) % PLAYER_COLS.length]);
+    const hex = PLAYER_COLS[(Math.max(id, 1) - 1) % PLAYER_COLS.length];
+    const col = new THREE.Color(hex);
     const g = new THREE.Group();
     const dark = new THREE.MeshBasicMaterial({ color: 0x14131f, side: THREE.BackSide });
 
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 0.34, 4, 12), toon(col));
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 0.34, 4, 12), toon(hex));
     body.position.y = -0.12;
     const bodyOut = new THREE.Mesh(new THREE.CapsuleGeometry(0.37, 0.34, 4, 12), dark);
     bodyOut.position.y = -0.12;
 
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.33, 16, 12), toon(col));
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.33, 16, 12), toon(hex));
     head.position.y = 0.44;
     const headOut = new THREE.Mesh(new THREE.SphereGeometry(0.36, 16, 12), dark);
     headOut.position.y = 0.44;
@@ -276,17 +294,17 @@ export function createView(canvas) {
       g.add(eye);
     }
     for (const x of [-0.17, 0.17]) {
-      const foot = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), toon(col));
+      const foot = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), toon(hex));
       foot.position.set(x, -0.78, 0);
       g.add(foot);
     }
     for (const x of [-0.19, 0.19]) {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.24, 5), toon(col));
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.24, 5), toon(hex));
       ear.position.set(x, 0.75, 0);
       ear.rotation.z = x > 0 ? -0.35 : 0.35;
       g.add(ear);
     }
-    const tail = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), toon(col));
+    const tail = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), toon(hex));
     tail.position.set(0, -0.18, 0.34);
     g.add(tail);
     scene.add(g);
@@ -468,6 +486,7 @@ export function createView(canvas) {
   const viewDir = new THREE.Vector3();
   const camUp = new THREE.Vector3(0, 1, 0);
   const _nup = new THREE.Vector3();
+  const _camDir = new THREE.Vector3();
   const _axis = new THREE.Vector3();
   const _side = new THREE.Vector3();
 
@@ -495,7 +514,7 @@ export function createView(canvas) {
     camTarget.copy(focus);
     camera.position.copy(camTarget).addScaledVector(viewDir, -dist);
     const r = camera.position.length();
-    const floor = radius + terrainH(camera.position.clone().normalize()) + 1.5;
+    const floor = radius + terrainH(_camDir.copy(camera.position).multiplyScalar(1 / r)) + 1.5;
     if (r < floor) camera.position.multiplyScalar(floor / r);
     camUp.lerp(_nup, 0.25).normalize();
     camera.up.copy(camUp);
@@ -559,14 +578,46 @@ export function createView(canvas) {
   }
 
   function resize(w, h) {
+    lastW = w;
+    lastH = h;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
 
+  // Adaptive resolution: never steps up, so it cannot oscillate. The budget is
+  // an absolute 20ms per frame, which means "under 50fps" on any refresh rate.
+  let dprStep = 0;
+  let lastW = 1;
+  let lastH = 1;
+  let badWindows = 0;
+  let samples = [];
+  let windowAt = 0;
+
+  function adapt(dtMs, now) {
+    if (dprStep >= DPR_STEPS.length - 1) return;
+    // ignore the first 1.5s: shader compile and buffer uploads are not a
+    // steady state, and a one-way ladder must not be tripped by startup
+    if (now < 1500) return;
+    samples.push(dtMs);
+    if (now - windowAt < 400) return;
+    windowAt = now;
+    samples.sort((a, b) => a - b);
+    const median = samples[samples.length >> 1];
+    samples = [];
+    // >20ms means the device is under 50fps, whatever its refresh rate is
+    badWindows = median > 20 ? badWindows + 1 : 0;
+    if (badWindows < 2) return;
+    badWindows = 0;
+    // a hopeless first window skips a step so slow devices settle fast
+    dprStep = Math.min(DPR_STEPS.length - 1, dprStep + (median > 45 ? 2 : 1));
+    renderer.setPixelRatio(Math.min(devicePixelRatio, DPR_STEPS[dprStep]));
+    resize(lastW, lastH);
+  }
+
   return {
     renderer, scene, camera,
-    world, addPlayer, removePlayer, placePlayer, setName, setAim, cam, popup, update, resize, updateCamera,
+    world, addPlayer, removePlayer, placePlayer, setName, setAim, adapt, cam, popup, update, resize, updateCamera,
     props, players,
     get radius() { return radius; },
     render: () => renderer.render(scene, camera),

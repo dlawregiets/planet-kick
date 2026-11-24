@@ -206,3 +206,14 @@ body.touch #touch { display: block; }
   pointer-events: none;
 }
 #conn.hide { display: none; }
+
+#stats {
+  position: fixed;
+  left: 14px;
+  bottom: 8px;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  opacity: 0.65;
+  pointer-events: none;
+  font-family: ui-monospace, monospace;
+}

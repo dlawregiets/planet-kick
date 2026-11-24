@@ -10,6 +10,21 @@ const input = createInput(canvas, { stick: $('stick'), knob: $('knob'), jump: $(
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+// Cached HUD nodes + last written values: idle frames must not touch the DOM,
+// because every write costs a style recalc on the main thread.
+const hud = {
+  score: $('score'),
+  roster: $('roster'),
+  charge: $('charge'),
+  fill: $('chargeFill'),
+  toast: $('toast'),
+  conn: $('conn'),
+};
+let hudChargeOn = null;
+let hudChargeW = '';
+let hudScore = '';
+let hudRoster = '';
+
 const S = {
   me: 0,
   ready: false,
@@ -24,8 +39,8 @@ const S = {
 // At LAN latency this is invisible; add prediction + reconciliation for WAN.
 const net = connect({
   onStatus(text) {
-    $('conn').textContent = text === 'live' ? '' : text;
-    $('conn').classList.toggle('hide', text === 'live');
+    hud.conn.textContent = text === 'live' ? '' : text;
+    hud.conn.classList.toggle('hide', text === 'live');
   },
   onWelcome(w) {
     const { you } = view.world(w);
@@ -94,25 +109,31 @@ function handleEvent(ev) {
 
 let toastTimer = 0;
 function toast(text) {
-  const el = $('toast');
-  el.textContent = text;
-  el.classList.add('on');
+  hud.toast.textContent = text;
+  hud.toast.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('on'), 1600);
+  toastTimer = setTimeout(() => hud.toast.classList.remove('on'), 1600);
 }
 
 let rosterAt = 0;
 function updateRoster() {
   const now = performance.now();
-  if (now - rosterAt < 250) return;
+  if (now - rosterAt < 500) return;
   rosterAt = now;
   const me = S.players.get(S.me);
-  if (me) $('score').textContent = me.score;
+  if (me && String(me.score) !== hudScore) {
+    hudScore = String(me.score);
+    hud.score.textContent = hudScore;
+  }
   const rows = [...S.players.entries()]
     .sort((a, b) => b[1].score - a[1].score)
     .slice(0, 6)
-    .map(([id, p]) => `<div class="${id === S.me ? 'me' : ''}">${escapeHtml(p.name)} · ${p.score}</div>`);
-  $('roster').innerHTML = rows.join('');
+    .map(([id, p]) => `<div class="${id === S.me ? 'me' : ''}">${escapeHtml(p.name)} · ${p.score}</div>`)
+    .join('');
+  if (rows !== hudRoster) {
+    hudRoster = rows;
+    hud.roster.innerHTML = rows;
+  }
 }
 
 function escapeHtml(s) {
@@ -131,14 +152,30 @@ const _f = new THREE.Vector3();
 const _r = new THREE.Vector3();
 const _mv = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
-let last = performance.now();
+// ?stats prints fps / resolution / draw calls so a slow device can be checked
+// without a profiler.
+const stats = location.search.includes('stats')
+  ? Object.assign(document.createElement('div'), { id: 'stats' })
+  : null;
+if (stats) document.body.append(stats);
+
+let lastRender = 0;
 let sendAcc = 0;
+let statFrames = 0;
+let statMs = 0;
+let statJs = 0;
+let statWorst = 0;
 
 window.PK = { S, view, input };
 
 function frame(now) {
-  const dt = Math.min((now - last) / 1000, 0.05);
-  last = now;
+  requestAnimationFrame(frame);
+  // Render every callback the compositor gives us. Skipping frames to hit a
+  // fixed rate halves the rate on 90Hz panels instead of pacing it.
+  const since = now - lastRender;
+  lastRender = now;
+  const t0 = stats ? performance.now() : 0;
+  const dt = Math.min(since / 1000, 0.05);
   const st = input.state;
 
   // camera
@@ -203,12 +240,38 @@ function frame(now) {
   }
 
   const chargeOn = S.charge > 0.02;
-  $('charge').classList.toggle('on', chargeOn);
-  $('chargeFill').style.width = `${(S.charge * 100).toFixed(1)}%`;
+  if (chargeOn !== hudChargeOn) {
+    hudChargeOn = chargeOn;
+    hud.charge.classList.toggle('on', chargeOn);
+  }
+  const chargeW = `${(S.charge * 100).toFixed(1)}%`;
+  if (chargeW !== hudChargeW) {
+    hudChargeW = chargeW;
+    hud.fill.style.width = chargeW;
+  }
 
   view.update(dt);
   view.render();
-  requestAnimationFrame(frame);
+  view.adapt(since, now);
+
+  if (stats) {
+    statFrames++;
+    statMs += since;
+    statJs += performance.now() - t0;
+    statWorst = Math.max(statWorst, since);
+    if (statMs > 500) {
+      const info = view.renderer.info.render;
+      const gl = view.renderer.getContext();
+      stats.textContent = `${Math.round((statFrames * 1000) / statMs)} fps · `
+        + `${(statMs / statFrames).toFixed(1)}ms · js ${statJs.toFixed(1)}ms · `
+        + `${gl.drawingBufferWidth}x${gl.drawingBufferHeight} · `
+        + `${info.calls} calls · ${Math.round(info.triangles / 1000)}k tris`;
+      statFrames = 0;
+      statMs = 0;
+      statWorst = 0;
+      statJs = 0;
+    }
+  }
 }
 
 requestAnimationFrame(frame);
