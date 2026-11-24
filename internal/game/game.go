@@ -195,15 +195,6 @@ var propKinds = []struct {
 	{"pig", 6, true, 0, 0.58, false},
 }
 
-func kindHitR(kind string) float64 {
-	for _, pk := range propKinds {
-		if pk.kind == kind {
-			return pk.hitR
-		}
-	}
-	return 0.4
-}
-
 func (w *World) genProps() {
 	var dirs []V3
 	for _, pk := range propKinds {
@@ -472,6 +463,15 @@ func (w *World) walkAnimal(pr *Prop, up V3, dt float64) {
 		pr.vel = V3{}
 		return
 	}
+	// A walk is up to 13m, so the heading chosen above is not enough: stop at
+	// the shoreline when the next step would be water. An animal that is
+	// already wet keeps going, or one kicked into a lake could never leave.
+	if !inWater(up) && inWater(up.Mul(math.Cos(1/PlanetR)).Add(pr.heading.Mul(math.Sin(1/PlanetR))).Norm()) {
+		pr.walking = false
+		pr.walkT = 1 + w.rng.Float64()*2
+		pr.vel = V3{}
+		return
+	}
 	pr.yaw = yawOf(pr.heading, up)
 	pr.vel = pr.heading.Mul(AnimalWalk)
 }
@@ -651,7 +651,7 @@ func (w *World) doKick(p *Player) {
 func (w *World) findTarget(p *Player, fwd, up V3) (*body, int, bool) {
 	var best *body
 	bestID, bestPl := 0, false
-	bestD := KickRange
+	bestD := math.Inf(1)
 	try := func(b *body, id int, isPlayer bool) {
 		d := b.pos.Sub(p.pos)
 		l := d.Len()
@@ -665,14 +665,14 @@ func (w *World) findTarget(p *Player, fwd, up V3) (*body, int, bool) {
 		if !isPlayer {
 			edge = b.hitR
 		}
-		if l-edge > bestD {
+		if l-edge > KickRange || l > bestD {
 			return
 		}
 		// point blank: you ran into it, so being turned away should not matter
-		if l > KickTouch+edge && d.Mul(1/l).Dot(fwd) < KickCone {
+		if l > KickTouch && d.Mul(1/l).Dot(fwd) < KickCone {
 			return
 		}
-		best, bestD, bestID, bestPl = b, l-edge, id, isPlayer
+		best, bestD, bestID, bestPl = b, l, id, isPlayer
 	}
 	for _, id := range w.order {
 		if id == p.ID {
@@ -726,6 +726,7 @@ type PState struct {
 type BState struct {
 	I int        `json:"i"`
 	P [3]float64 `json:"p"`
+	Y float64    `json:"y"` // facing, so walking animals turn
 	A float64    `json:"a"`
 	G bool       `json:"g"`
 }
@@ -759,7 +760,7 @@ func (w *World) Snapshot() Snapshot {
 		if !pr.dirty {
 			continue
 		}
-		s.O = append(s.O, BState{I: pr.Idx, P: pr.pos.Arr(), A: r3(pr.airT), G: pr.grounded})
+		s.O = append(s.O, BState{I: pr.Idx, P: pr.pos.Arr(), Y: r3(pr.yaw), A: r3(pr.airT), G: pr.grounded})
 		pr.dirty = false
 	}
 	w.Events = nil

@@ -74,9 +74,12 @@ internal/store/store.go     Store interface + sqlite implementation (WAL, one wr
   tangent velocity, which is why you can run around the globe.
 - **Animals** (sheep, pigs) wander: the server walks them along the surface at
   1.7 m/s, alternating between heading off in a random direction and stopping to
-  graze, and never picks a heading into a lake. They stay on the ground, so the
-  client swings their legs in diagonal pairs; they never respawn home, unlike
-  kicked props.
+  graze. A heading into a lake is rejected, and the shoreline is checked every
+  tick too, since one walk covers up to 13m — a dry animal stops at the water's
+  edge, an animal kicked in swims on until it gets out. They stay on the ground,
+  so the client swings their legs in diagonal pairs and turns them to face the
+  way they walk: each prop update carries yaw (`y`) as well as position. Animals
+  never respawn home, unlike kicked props.
 - **Collision.** Trees, bushes, rocks and balls are solid (measured as a
   cylinder: a prop has to be within `TouchHeight` of your own height to count,
   otherwise one on the far side of the planet has a tangential gap of ~0 and

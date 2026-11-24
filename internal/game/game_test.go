@@ -156,6 +156,15 @@ func TestTargetEdgePadding(t *testing.T) {
 		if _, id, _ := w.findTarget(p, facing(0, up), up); id == pr.Idx {
 			t.Fatal("a prop well past its edge must be out of reach")
 		}
+
+		// the point-blank rule is about running into things, not about a big
+		// prop's radius: 1.5m behind you is still behind you
+		behind := up.Mul(math.Cos(1.5 / PlanetR)).Sub(facing(0, up).Mul(math.Sin(1.5 / PlanetR))).Norm()
+		pr.pos = behind.Mul(groundRadius(behind, PropR))
+		pr.hitR = 0.94 // full size bush
+		if _, id, _ := w.findTarget(p, facing(0, up), up); id == pr.Idx {
+			t.Fatal("kicked a prop 1.5m behind us")
+		}
 	})
 
 	t.Run("player", func(t *testing.T) {
@@ -317,25 +326,55 @@ func TestAnimalsWalk(t *testing.T) {
 
 	start := sheep.pos
 	walked := 0.0
-	for i := 0; i < TickRate*20; i++ {
+	yaws := map[float64]bool{}
+	for i := 0; i < TickRate*60*5; i++ { // five simulated minutes
 		before := sheep.pos
 		w.Step(1.0 / TickRate)
 		if !sheep.grounded {
 			t.Fatal("an animal left the ground while walking")
 		}
 		if inWater(sheep.up()) {
-			t.Fatal("an animal walked into a lake")
+			t.Fatalf("an animal walked into a lake at tick %d", i)
 		}
+		yaws[math.Round(sheep.yaw*1000)] = true
 		walked += sheep.pos.Sub(before).Len()
 	}
 	if walked < 2 {
-		t.Fatalf("animal barely moved in 20s: %v", walked)
+		t.Fatalf("animal barely moved in five minutes: %v", walked)
+	}
+	if len(yaws) < 2 {
+		t.Fatal("an animal never turned toward a new heading")
 	}
 	if sheep.pos.Sub(start).Len() < 1 {
 		t.Fatal("animal wandered away then came back without walking anywhere")
 	}
 	if math.Abs(sheep.pos.Len()-groundRadius(sheep.up(), PropR)) > 0.05 {
 		t.Fatalf("animal is floating or sunk: r=%v", sheep.pos.Len())
+	}
+}
+
+// An animal kicked into a lake has to keep walking, or the shoreline rule
+// leaves it standing there forever.
+func TestWetAnimalKeepsWalking(t *testing.T) {
+	w := NewWorld(3)
+	var wet V3
+	found := false
+	for i := 0; i < 4000 && !found; i++ {
+		d := V3{w.rng.Float64() - 0.5, w.rng.Float64() - 0.5, w.rng.Float64() - 0.5}.Norm()
+		if terrainH(d) < WaterLevel-0.3 {
+			wet, found = d, true
+		}
+	}
+	if !found {
+		t.Skip("no lake on this planet")
+	}
+	pr := &Prop{
+		Kind: "sheep", animal: true, walking: true, walkT: 5, heading: facing(0, wet),
+		body: body{pos: wet.Mul(groundRadius(wet, PropR)), radius: PropR, hitR: 0.62, grounded: true},
+	}
+	w.walkAnimal(pr, wet, 1.0/TickRate)
+	if !pr.walking || pr.vel.Len() < 0.5 {
+		t.Fatal("a wet animal stopped dead in the lake")
 	}
 }
 

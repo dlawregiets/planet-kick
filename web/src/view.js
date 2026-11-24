@@ -63,6 +63,8 @@ const DPR_STEPS = [2, 1.75, 1.5, 1.25, 1, 0.85, 0.75, 0.6, 0.5];
 
 const UP = new THREE.Vector3(0, 1, 0);
 const _upv = new THREE.Vector3();
+const _pup = new THREE.Vector3();
+const _poff = new THREE.Vector3();
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _lean = new THREE.Quaternion();
 
@@ -381,7 +383,8 @@ export function createView(canvas) {
   }
 
   function placeProp(e) {
-    const up = e.pos.clone().normalize();
+    // animals are re-placed every frame, so no fresh vectors in here
+    const up = _pup.copy(e.pos).normalize();
     const q = stance(up, e.yaw);
     if (!e.grounded) {
       q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), e.air * 4.2));
@@ -390,7 +393,7 @@ export function createView(canvas) {
     // the body centre is propR above the ground; the model's base must be
     // exactly on the surface, not floating at the centre
     e.mesh.position.copy(e.pos).addScaledVector(up, -propR)
-      .add(new THREE.Vector3(0, e.h / 2, 0).applyQuaternion(q));
+      .add(_poff.set(0, e.h / 2, 0).applyQuaternion(q));
 
     // wandering animals get a walk cycle: diagonal pairs, swinging from the hip
     if (e.legs) {

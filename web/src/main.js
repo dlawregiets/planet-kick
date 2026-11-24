@@ -109,6 +109,7 @@ const net = connect({
       if (!e) continue;
       e.tgt.fromArray(o.p);
       pushSample(e.buf, st, e.tgt);
+      e.yaw = o.y;
       e.air = o.a;
       e.grounded = o.g;
     }
