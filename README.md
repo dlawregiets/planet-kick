@@ -63,7 +63,10 @@ internal/store/store.go     Store interface + sqlite implementation (WAL, one wr
   allowed past 80% of escape velocity at its current altitude, so whatever you
   kick always comes back. Grounded bodies snap to the surface and keep only
   tangent velocity, which is why you can run around the globe.
-- **Collision.** Trees, bushes, rocks and balls are solid. A contact cancels
+- **Collision.** Trees, bushes, rocks and balls are solid (measured as a
+  cylinder: a prop has to be within `TouchHeight` of your own height to count,
+  otherwise one on the far side of the planet has a tangential gap of ~0 and
+  looks like an obstacle). A contact cancels
   that tick's movement rather than redirecting it (sliding sent the player — and
   the camera bolted to them — whipping around a prop at running speed), so you
   stop dead and steer around. Push-out is capped at 0.25m/tick so a prop

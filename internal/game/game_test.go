@@ -172,6 +172,44 @@ func TestSolidPropsBlockThePlayer(t *testing.T) {
 	}
 }
 
+// A prop far away along the radial axis (the other side of the planet, or
+// straight below you) must never block movement. This used to pin the player in
+// place until they jumped, because only the tangential gap was measured.
+func TestDistantPropsDoNotBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pos  func(up V3) V3
+	}{
+		{"antipode", func(up V3) V3 {
+			back := up.Mul(-1)
+			return back.Mul(groundRadius(back, PropR))
+		}},
+		{"straight below", func(up V3) V3 {
+			return up.Mul(groundRadius(up, PropR) - 4)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, p, _ := newTestWorld(t)
+			up := p.up()
+			pos := tc.pos(up)
+			w.Props = []*Prop{{
+				Idx: 2, Kind: "tree", Scale: 1, Spawn: pos,
+				body: body{pos: pos, radius: PropR, hitR: 0.4, solid: true, grounded: true},
+			}}
+
+			start := p.pos
+			north := facing(0, up)
+			for i := 0; i < TickRate; i++ {
+				w.SetInput(p.ID, Input{Move: north})
+				w.Step(1.0 / TickRate)
+			}
+			if moved := p.pos.Sub(start).Len(); moved < 5 {
+				t.Fatalf("player was pinned by a distant prop: moved %v", moved)
+			}
+		})
+	}
+}
+
 // A kicked object flying into another object launches it and pays the kicker.
 func TestChainHitPuntsAndScores(t *testing.T) {
 	w, p, a := newTestWorld(t)

@@ -10,27 +10,28 @@ import (
 )
 
 const (
-	PlanetR    = 30.0 // planet radius, world units ~ metres
-	SurfaceG   = 30.0 // gravity at the surface
-	TickRate   = 30   // server ticks per second
-	RunSpeed   = 9.0  // top run speed
-	AirControl = 6.0  // how hard you can steer while flying (m/s^2)
-	JumpSpeed  = 11.0 // upward pop off the ground
-	KickRange  = 2.5  // reach of a kick: you have to be right up against it
-	KickCone   = 0.45 // cos of the half angle of the kick cone
-	KickTouch  = 1.2  // inside this range you are standing on it, facing is free
-	MaxKick    = 30.0 // kick speed at full charge, full sprint, perfect timing
-	ChargeTime = 0.9  // seconds empty -> full (the bar ping-pongs)
-	SweetLo    = 0.85 // charge above this is a perfect kick
-	StunTime   = 0.45 // can't act right after landing
-	RespawnT   = 12.0 // props pop back to where they grew after this long
-	PlayerR    = 0.9  // body height above surface
-	PlayerHitR = 0.5  // collision radius of a player
-	ChainBase  = 40   // points for knocking one moving object into another
-	PropR      = 0.4
-	MaxPlayers = 12
-	WaterLevel = 0.75 // sea level above the base sphere
-	WaterSpeed = 0.55 // movement multiplier while wading
+	PlanetR     = 30.0 // planet radius, world units ~ metres
+	SurfaceG    = 30.0 // gravity at the surface
+	TickRate    = 30   // server ticks per second
+	RunSpeed    = 9.0  // top run speed
+	AirControl  = 6.0  // how hard you can steer while flying (m/s^2)
+	JumpSpeed   = 11.0 // upward pop off the ground
+	KickRange   = 2.5  // reach of a kick: you have to be right up against it
+	KickCone    = 0.45 // cos of the half angle of the kick cone
+	KickTouch   = 1.2  // inside this range you are standing on it, facing is free
+	MaxKick     = 30.0 // kick speed at full charge, full sprint, perfect timing
+	ChargeTime  = 0.9  // seconds empty -> full (the bar ping-pongs)
+	SweetLo     = 0.85 // charge above this is a perfect kick
+	StunTime    = 0.45 // can't act right after landing
+	RespawnT    = 12.0 // props pop back to where they grew after this long
+	PlayerR     = 0.9  // body height above surface
+	PlayerHitR  = 0.5  // collision radius of a player
+	TouchHeight = 2.0  // props further than this above/below you are not underfoot
+	ChainBase   = 40   // points for knocking one moving object into another
+	PropR       = 0.4
+	MaxPlayers  = 12
+	WaterLevel  = 0.75 // sea level above the base sphere
+	WaterSpeed  = 0.55 // movement multiplier while wading
 )
 
 var (
@@ -404,8 +405,16 @@ func (w *World) stepPlayer(p *Player, dt float64) {
 			if !pr.grounded || !pr.solid {
 				continue
 			}
+			off := p.pos.Sub(pr.pos)
+			// Only props at your own height are obstacles. Measuring the
+			// tangential gap alone made a prop on the far side of the planet
+			// (or straight below you) look like a collision: it has almost no
+			// tangential offset, so it froze the player in place.
+			if math.Abs(off.Dot(up)) > TouchHeight {
+				continue
+			}
 			min := p.hitR + pr.hitR + 0.02
-			if p.pos.Sub(pr.pos).Rej(up).Len() >= min {
+			if off.Rej(up).Len() >= min {
 				continue
 			}
 			p.pos = from
