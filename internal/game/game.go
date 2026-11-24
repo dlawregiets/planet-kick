@@ -30,22 +30,24 @@ const (
 	ChainBase   = 40   // points for knocking one moving object into another
 	PropR       = 0.4
 	MaxPlayers  = 12
-	WaterLevel  = 0.75 // sea level above the base sphere
-	WaterSpeed  = 0.55 // movement multiplier while wading
+	WaterLevel  = -0.55 // sea level: below the flat ground, inside the bowls
+	WaterSpeed  = 0.55  // movement multiplier while wading
 )
 
 var (
 	gravConst = SurfaceG * PlanetR * PlanetR // GM
 )
 
-// terrainH is how far the ground stands above the base sphere at a unit
-// direction. The client mirrors this exactly (web/src/view.js terrainH); keep
-// the constants in sync or players will float or sink on the hills.
+// terrainH is how far the ground dips below the base sphere at a unit
+// direction. It is 0 almost everywhere: the planet is a flat ball, with shallow
+// bowls that hold the lakes. The client mirrors this exactly
+// (web/src/view.js terrainH); keep the constants in sync.
 func terrainH(d V3) float64 {
 	n := math.Sin(d.X*3.9+0.7)*math.Cos(d.Y*3.3-0.3) +
 		0.55*math.Sin(d.Z*5.4+1.9)*math.Cos(d.X*6.1+0.4) +
 		0.3*math.Sin(d.Y*8.3+2.2)*math.Sin(d.Z*7.1-1.1)
-	return math.Max(0, 1.55+n*1.5)
+	// only the deepest noise areas dip, so lakes are compact bowls, not basins
+	return -math.Min(1.4, math.Max(0, (-n-0.6)*1.7))
 }
 
 // groundRadius is the distance from the planet centre at which a body of the
@@ -742,6 +744,7 @@ type Welcome struct {
 	R     float64   `json:"r"`
 	PropR float64   `json:"pr"` // physics centre height of a resting prop
 	Water float64   `json:"water"`
+	Tick  float64   `json:"tick"` // snapshots per second, drives client interpolation
 	Props []PropDef `json:"props"`
 	Kick  float64   `json:"kick"`
 	Sweet float64   `json:"sweet"`

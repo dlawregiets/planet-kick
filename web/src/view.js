@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { sampleBuf } from './interp.js';
 
 // ---- cartoon shading ------------------------------------------------------
 // Three flat brightness steps is the whole "comic" trick.
@@ -11,20 +12,20 @@ const GRAD = (() => {
   return t;
 })();
 
-// Mirrors game.terrainH in internal/game/game.go. Both sides must agree or
-// players sink into or hover over the hills.
+// Mirrors game.terrainH in internal/game/game.go: flat ground (0) everywhere
+// except shallow bowls that hold the lakes. Both sides must agree or players
+// sink into or hover over the ground.
 export function terrainH(d) {
   const n = Math.sin(d.x * 3.9 + 0.7) * Math.cos(d.y * 3.3 - 0.3)
     + 0.55 * Math.sin(d.z * 5.4 + 1.9) * Math.cos(d.x * 6.1 + 0.4)
     + 0.3 * Math.sin(d.y * 8.3 + 2.2) * Math.sin(d.z * 7.1 - 1.1);
-  return Math.max(0, 1.55 + n * 1.5);
+  // only the deepest noise areas dip, so lakes are compact bowls
+  return -Math.min(1.4, Math.max(0, (-n - 0.6) * 1.7));
 }
 
 const PAL = {
   grass: [0x7ec850, 0x63b23c, 0x93dd63, 0x6fc246, 0x5aa838],
-  dirt: 0x9c7a4d,
   sand: 0xd8c07a,
-  high: 0xa8dd6e,
   water: 0x3f9dff,
   trunk: 0x8a5a35,
   leaf: [0x3fa650, 0x59c463],
@@ -230,7 +231,7 @@ export function createView(canvas) {
   const pops = [];
   let radius = 30;
   let propR = 0.4; // how far a prop's physics centre sits above its base
-  let waterLevel = 0.75; // sea level above the base sphere, from the server
+  let waterLevel = -0.55; // sea level, from the server (below flat ground)
 
   function makePlanet(r) {
     planet.clear();
@@ -246,9 +247,7 @@ export function createView(canvas) {
       for (let k = 0; k < 3; k++) {
         v.fromBufferAttribute(p, f + k).normalize();
         const h = terrainH(v);
-        if (h < waterLevel + 0.28) c.setHex(PAL.sand);
-        else if (h > 3.4) c.setHex(PAL.high);
-        else c.setHex(tone);
+        c.setHex(h < waterLevel + 0.12 ? PAL.sand : tone);
         c.offsetHSL(0, 0, shade);
         v.multiplyScalar(r + h);
         p.setXYZ(f + k, v.x, v.y, v.z);
@@ -347,7 +346,7 @@ export function createView(canvas) {
   function world(w) {
     radius = w.r;
     propR = w.pr || 0.4;
-    waterLevel = w.water ?? 0.75;
+    waterLevel = w.water ?? -0.55;
     makePlanet(w.r);
     for (const e of props.values()) scene.remove(e.mesh);
     for (const e of players.values()) scene.remove(e.mesh);
@@ -366,7 +365,11 @@ export function createView(canvas) {
     g.add(inner);
     scene.add(g);
     const pos = new THREE.Vector3().fromArray(d.p);
-    const e = { mesh: g, h, yaw: d.y, pos, tgt: pos.clone(), air: 0, grounded: true };
+    // no sample yet: the buffer fills from the first snapshot, on its clock
+    const e = {
+      mesh: g, h, yaw: d.y, pos, tgt: pos.clone(), placed: pos.clone(),
+      buf: [], air: 0, grounded: true,
+    };
     props.set(d.i, e);
     placeProp(e);
     return e;
@@ -561,14 +564,13 @@ export function createView(canvas) {
     pops.push(sp);
   }
 
-  function update(dt) {
+  function update(dt, rt) {
     for (const e of props.values()) {
-      // only moving props need re-orienting; the rest are planted
-      if (e.grounded && e.pos.distanceToSquared(e.tgt) < 1e-6) continue;
-      // respawns teleport, they should not slide across the planet
-      if (e.pos.distanceToSquared(e.tgt) > 25) e.pos.copy(e.tgt);
-      e.pos.lerp(e.tgt, 1 - Math.exp(-dt * 18));
+      sampleBuf(e.buf, rt, e.pos);
+      // planted props need no work; anything flying or tumbling is re-placed
+      if (e.grounded && e.pos.distanceToSquared(e.placed) < 1e-8) continue;
       placeProp(e);
+      e.placed.copy(e.pos);
     }
     for (let i = pops.length - 1; i >= 0; i--) {
       const s = pops[i];

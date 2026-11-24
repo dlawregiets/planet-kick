@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createView } from './view.js';
 import { createInput } from './input.js';
 import { connect } from './net.js';
+import { pushSample, sampleBuf } from './interp.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('c');
@@ -25,6 +26,18 @@ let hudChargeW = '';
 let hudScore = '';
 let hudRoster = '';
 
+// Interpolation runs on the server's clock, held ~1.5 snapshot intervals behind
+// the newest sample. Sample times come from the snapshot's tick number, not from
+// when the packet happened to arrive: browsers hand websocket messages over in
+// bursts, and arrival-time samples 2ms apart pair with 31ms gaps, which makes
+// the rendered position lurch twice per pack. The clock never jumps either - it
+// speeds up when the buffer grows and slows when it runs short.
+const DELAY_GOAL = 0.05;
+let tickRate = 30;
+let clockOffset = 0; // local seconds - server seconds, from the first packet
+let renderClock = 0; // server time we are rendering
+let newestTick = 0;
+
 const S = {
   me: 0,
   ready: false,
@@ -44,19 +57,28 @@ const net = connect({
   },
   onWelcome(w) {
     const { you } = view.world(w);
+    if (w.tick) tickRate = w.tick;
+    clockOffset = 0;
+    renderClock = 0;
     S.me = you;
     S.players.clear();
     S.ready = false;
   },
   onSnapshot(s) {
     S.ready = true;
+    // server time for this snapshot, and the offset to our own clock
+    const st = s.k / tickRate;
+    const local = nowSec();
+    if (!clockOffset) clockOffset = local - st;
+    else clockOffset = Math.min(clockOffset, local - st);
+    newestTick = st;
     const seen = new Set();
     for (const p of s.p) {
       seen.add(p.i);
       let e = S.players.get(p.i);
       if (!e) {
         const v = new THREE.Vector3().fromArray(p.p);
-        e = { name: p.n, pos: v.clone(), tgt: v, yaw: p.y, st: p.s, air: p.a, score: p.sc, tg: p.tg, tp: p.tp };
+        e = { name: p.n, pos: v.clone(), tgt: v.clone(), buf: [], yaw: p.y, st: p.s, air: p.a, score: p.sc, tg: p.tg, tp: p.tp };
         S.players.set(p.i, e);
         view.addPlayer(p.i);
         // spawn straight onto the reported position so nobody flies in
@@ -66,6 +88,7 @@ const net = connect({
       }
       e.name = p.n;
       e.tgt.fromArray(p.p);
+      pushSample(e.buf, st, e.tgt);
       e.yaw = p.y;
       e.st = p.s;
       e.air = p.a;
@@ -85,6 +108,7 @@ const net = connect({
       const e = view.props.get(o.i);
       if (!e) continue;
       e.tgt.fromArray(o.p);
+      pushSample(e.buf, st, e.tgt);
       e.air = o.a;
       e.grounded = o.g;
     }
@@ -92,6 +116,8 @@ const net = connect({
     updateRoster();
   },
 });
+
+const nowSec = () => performance.now() / 1000;
 
 function handleEvent(ev) {
   const at = new THREE.Vector3().fromArray(ev.p);
@@ -166,7 +192,7 @@ let statMs = 0;
 let statJs = 0;
 let statWorst = 0;
 
-window.PK = { S, view, input, feed: handleEvent };
+window.PK = { S, view, input, feed: handleEvent, interp: () => ({ clock: renderClock, newest: newestTick, buffered: newestTick - renderClock, offset: clockOffset }) };
 
 function frame(now) {
   requestAnimationFrame(frame);
@@ -218,10 +244,17 @@ function frame(now) {
     net.send({ t: 'i', m: [_mv.x, _mv.y, _mv.z], j: input.takeJump(), k: input.kick });
   }
 
-  // smooth server state, then push it into the scene
+  // interpolate between the last two snapshots, then push it into the scene
+  if (S.ready) {
+    if (!renderClock) renderClock = newestTick - DELAY_GOAL;
+    const buffered = newestTick - renderClock;       // data we have ahead of us
+    const rate = clamp(1 + (buffered - DELAY_GOAL) * 0.6, 0.8, 1.15);
+    renderClock += dt * rate;
+    if (renderClock > newestTick - 0.002) renderClock = newestTick - 0.002;
+  }
+  const rt = renderClock;
   for (const [id, e] of S.players) {
-    const k = 1 - Math.exp(-dt * (id === S.me ? 26 : 16));
-    e.pos.lerp(e.tgt, k);
+    sampleBuf(e.buf, rt, e.pos);
     view.placePlayer(view.players.get(id), e.pos, e.yaw, e.air, e.st, dt);
   }
 
@@ -250,7 +283,7 @@ function frame(now) {
     hud.fill.style.width = chargeW;
   }
 
-  view.update(dt);
+  view.update(dt, rt);
   view.render();
   view.adapt(since, now);
 

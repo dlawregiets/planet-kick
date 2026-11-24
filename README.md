@@ -48,15 +48,24 @@ web/src/net.js              websocket with reconnect + the persistent player tok
 internal/store/store.go     Store interface + sqlite implementation (WAL, one writer)
 ```
 
-- **Landscape.** One shared height field (`terrainH` in Go and mirrored in
-  `view.js`) gives the planet rolling hills and basins; the ground you stand on
-  is `PlanetR + terrainH(dir)`. Lakes are just terrain below `WaterLevel` — the
-  sea is a translucent shell the land pokes through, and wading slows you to
-  55% speed. Props are only planted on dry ground.
+- **Landscape.** The ground is a flat sphere: `terrainH` (Go, mirrored in
+  `view.js`) is 0 everywhere except compact shallow bowls, and the bowls are
+  what hold the lakes. There are no hills — the ground you stand on is
+  `PlanetR + terrainH(dir)`, and `terrainH` never goes above 0. The sea is a
+  translucent shell at `WaterLevel` (-0.55, below the flat ground, so only the
+  bowls are wet); wading slows you to 55% speed, and props are only planted on
+  dry ground.
 - **Persistence.** `internal/store` is the only package that knows about a
   database. `Store` is three methods (`Load`, `Create`, `SaveScore`); swapping
   sqlite for Postgres means writing one file. Scores are queued off the tick
   thread and written only when they change.
+- **Smooth motion.** The client renders ~50ms behind the newest snapshot and
+  interpolates between the two samples that bracket that instant. Sample times
+  come from the snapshot's tick number, never from packet arrival: browsers hand
+  websocket messages over in bursts, so arrival times 2ms apart pair with 31ms
+  gaps and the position lurches twice per burst. The render clock speeds up and
+  slows down to keep ~1.5 snapshots buffered, so a hitch changes the speed of
+  time for a frame instead of teleporting everything.
 - **Server authoritative.** Clients only send intent (`move` world direction,
   jump edge, kick held). Nothing is trusted.
 - **Sphere physics.** Gravity is `GM/r²` toward the origin. Nothing is ever

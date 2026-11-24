@@ -284,14 +284,15 @@ func TestTerrainShape(t *testing.T) {
 			n++
 		}
 	}
-	if lo < 0 || hi > 6 {
+	// flat ground (0) with bowl-shaped lakes, never a hill
+	if hi > 0.001 || lo < -2 {
 		t.Fatalf("terrain out of range: %v..%v", lo, hi)
 	}
-	if frac := float64(wet) / float64(n); frac < 0.05 || frac > 0.4 {
+	if frac := float64(wet) / float64(n); frac < 0.03 || frac > 0.4 {
 		t.Fatalf("water should cover some but not most of the planet, got %.2f", frac)
 	}
-	if terrainH(V3{0, 1, 0}) < WaterLevel+0.3 {
-		t.Fatal("spawn pole is too close to the water line")
+	if terrainH(V3{0, 1, 0}) != 0 {
+		t.Fatal("spawn pole must be flat, dry ground")
 	}
 }
 
