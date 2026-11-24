@@ -63,6 +63,15 @@ internal/store/store.go     Store interface + sqlite implementation (WAL, one wr
   allowed past 80% of escape velocity at its current altitude, so whatever you
   kick always comes back. Grounded bodies snap to the surface and keep only
   tangent velocity, which is why you can run around the globe.
+- **Collision.** Trees, bushes, rocks and balls are solid. A contact cancels
+  that tick's movement rather than redirecting it (sliding sent the player — and
+  the camera bolted to them — whipping around a prop at running speed), so you
+  stop dead and steer around. Push-out is capped at 0.25m/tick so a prop
+  spawning on top of you cannot teleport you. Flowers, mushrooms and animals are
+  walk-through: a hopping sheep should never body-block you.
+- **Chain hits.** A kicked object (or player) that flies into anything else
+  knocks it away and pays the kicker `40 + speed * 1.5`; the struck object gets
+  no claim on the kick, so points never double up. One impact per body per 0.2s.
 - **Reach** is 2.5m (centre to centre) inside a ~63 degree cone, so you have to
   be right up against something. Inside 1.2m the cone is ignored — running into
   a prop and releasing is always a hit, whichever way you are facing.

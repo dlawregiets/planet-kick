@@ -529,25 +529,34 @@ export function createView(canvas) {
   }
 
   // ---- comic popups ----
+  const POPUP_FONT = 'bold 72px "Comic Sans MS", "Chalkboard SE", system-ui, sans-serif';
+  const measure = document.createElement('canvas').getContext('2d');
+
   function popup(pos, text, color = '#ffd93d') {
+    // size the canvas to the text so long strings ("BONK +120") are not clipped
+    measure.font = POPUP_FONT;
+    const w = Math.ceil(measure.measureText(text).width) + 56;
     const cv = document.createElement('canvas');
-    cv.width = 256;
+    cv.width = w;
     cv.height = 128;
     const ctx = cv.getContext('2d');
-    ctx.font = 'bold 72px "Comic Sans MS", "Chalkboard SE", system-ui, sans-serif';
+    ctx.font = POPUP_FONT;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineWidth = 12;
     ctx.strokeStyle = '#14131f';
-    ctx.strokeText(text, 128, 66);
+    ctx.strokeText(text, w / 2, 66);
     ctx.fillStyle = color;
-    ctx.fillText(text, 128, 66);
+    ctx.fillText(text, w / 2, 66);
+
     const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace;
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
     sp.position.copy(pos);
-    sp.scale.set(4, 2, 1);
+    // 2 world units tall, width follows the canvas aspect
+    sp.userData.base = new THREE.Vector2(2 * (w / 128), 2);
     sp.userData.life = 0;
+    sp.scale.set(sp.userData.base.x, sp.userData.base.y, 1);
     scene.add(sp);
     pops.push(sp);
   }
@@ -565,8 +574,8 @@ export function createView(canvas) {
       const s = pops[i];
       s.userData.life += dt;
       s.position.y += dt * 1.6;
-      const k = Math.min(1, s.userData.life * 6);
-      s.scale.set(4 * (1 + k * 0.25), 2 * (1 + k * 0.25), 1);
+      const k = 1 + Math.min(1, s.userData.life * 6) * 0.25;
+      s.scale.set(s.userData.base.x * k, s.userData.base.y * k, 1);
       s.material.opacity = 1 - Math.max(0, (s.userData.life - 0.7) / 0.6);
       if (s.userData.life > 1.3) {
         scene.remove(s);

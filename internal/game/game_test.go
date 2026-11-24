@@ -24,7 +24,7 @@ func newTestWorld(t *testing.T) (*World, *Player, *Prop) {
 		Kind:  "ball",
 		Scale: 1,
 		Spawn: ring,
-		body:  body{pos: ring, radius: PropR, grounded: true, rest: 0.65},
+		body:  body{pos: ring, radius: PropR, hitR: 0.36, solid: true, grounded: true, rest: 0.65},
 	}
 	w.Props = []*Prop{pr}
 	return w, p, pr
@@ -134,6 +134,86 @@ func TestKickReach(t *testing.T) {
 	}
 	if place(t, 2.0, true) {
 		t.Fatal("a prop 2m behind should not be kickable")
+	}
+}
+
+// A solid prop is an obstacle: walking into a tree must not slide you through.
+func TestSolidPropsBlockThePlayer(t *testing.T) {
+	w, p, _ := newTestWorld(t)
+	w.Props = nil
+	up := p.up()
+	north := facing(0, up)
+	dir := up.Mul(math.Cos(2 / PlanetR)).Add(north.Mul(math.Sin(2 / PlanetR))).Norm()
+	pos := dir.Mul(groundRadius(dir, PropR))
+	tree := &Prop{
+		Idx: 2, Kind: "tree", Scale: 1, Spawn: pos,
+		body: body{pos: pos, radius: PropR, hitR: 0.4, solid: true, grounded: true},
+	}
+	w.Props = []*Prop{tree}
+
+	for i := 0; i < TickRate*2; i++ {
+		w.SetInput(p.ID, Input{Move: north})
+		w.Step(1.0 / TickRate)
+	}
+	gap := p.pos.Sub(tree.pos).Rej(p.up()).Len()
+	if gap < p.hitR+tree.hitR-0.05 {
+		t.Fatalf("walked into the tree: gap %v, want >= %v", gap, p.hitR+tree.hitR)
+	}
+
+	// Pressing into it must be dead still: any per-tick correction here reads
+	// as the camera shaking, because the camera is bolted to the player.
+	still := p.pos
+	for i := 0; i < 30; i++ {
+		w.SetInput(p.ID, Input{Move: north})
+		w.Step(1.0 / TickRate)
+		if d := p.pos.Sub(still).Len(); d > 0.02 {
+			t.Fatalf("player drifted %v while pressed against the tree", d)
+		}
+	}
+}
+
+// A kicked object flying into another object launches it and pays the kicker.
+func TestChainHitPuntsAndScores(t *testing.T) {
+	w, p, a := newTestWorld(t)
+	up := p.up()
+	north := facing(0, up)
+
+	// both bodies hang 3m up, so gravity acts on them equally and only the
+	// impact matters: the ball is aimed straight at a mushroom 2m away
+	a.pos = up.Mul(groundRadius(up, PropR) + 3).Add(north.Mul(1.5))
+	a.grounded = false
+	a.lastKick = p.ID
+
+	dir := up.Mul(math.Cos(3.5 / PlanetR)).Add(north.Mul(math.Sin(3.5 / PlanetR))).Norm()
+	bpos := dir.Mul(groundRadius(dir, PropR) + 3)
+	b := &Prop{
+		Idx: 2, Kind: "mushroom", Scale: 1, Spawn: bpos,
+		body: body{pos: bpos, radius: PropR, hitR: 0.3},
+	}
+	a.vel = bpos.Sub(a.pos).Norm().Mul(22)
+	w.Props = []*Prop{a, b}
+
+	before := p.Score
+	chained := 0
+	for i := 0; i < TickRate*3; i++ {
+		w.Step(1.0 / TickRate)
+		for _, ev := range w.Events {
+			if ev.K == "chain" {
+				chained++
+			}
+		}
+		if b.vel.Len() > 5 {
+			break
+		}
+	}
+	if b.vel.Len() < 5 {
+		t.Fatalf("the flying ball never knocked the mushroom (v=%v)", b.vel.Len())
+	}
+	if p.Score <= before {
+		t.Fatal("chain hit paid nothing")
+	}
+	if chained == 0 {
+		t.Fatal("no chain event for the client")
 	}
 }
 

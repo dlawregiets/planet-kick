@@ -166,7 +166,7 @@ let statMs = 0;
 let statJs = 0;
 let statWorst = 0;
 
-window.PK = { S, view, input };
+window.PK = { S, view, input, feed: handleEvent };
 
 function frame(now) {
   requestAnimationFrame(frame);

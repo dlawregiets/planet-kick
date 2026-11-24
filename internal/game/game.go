@@ -25,6 +25,8 @@ const (
 	StunTime   = 0.45 // can't act right after landing
 	RespawnT   = 12.0 // props pop back to where they grew after this long
 	PlayerR    = 0.9  // body height above surface
+	PlayerHitR = 0.5  // collision radius of a player
+	ChainBase  = 40   // points for knocking one moving object into another
 	PropR      = 0.4
 	MaxPlayers = 12
 	WaterLevel = 0.75 // sea level above the base sphere
@@ -75,10 +77,13 @@ type body struct {
 	pos      V3
 	vel      V3
 	yaw      float64
-	radius   float64
+	radius   float64 // height of the body centre above the ground
+	hitR     float64 // collision radius, for bumping into things
+	solid    bool    // blocks bodies walking into it
 	grounded bool
 	airT     float64 // seconds in the air (drives tumble + score)
 	lastKick int     // player who last kicked it
+	hitTick  uint64  // tick of the last chain hit, so one hit pays once
 	rest     float64 // bounciness on landing
 }
 
@@ -168,19 +173,30 @@ func yawOf(dir, up V3) float64 {
 // --- props ---------------------------------------------------------------
 
 var propKinds = []struct {
-	kind string
-	n    int
-	hop  bool
-	rest float64
+	kind  string
+	n     int
+	hop   bool
+	rest  float64
+	hitR  float64 // collision radius at scale 1
+	solid bool    // small things you are meant to run through
 }{
-	{"tree", 26, false, 0},
-	{"bush", 20, false, 0.15},
-	{"rock", 14, false, 0},
-	{"mushroom", 18, false, 0.2},
-	{"flower", 26, false, 0.1},
-	{"ball", 8, false, 0.65},
-	{"sheep", 6, true, 0},
-	{"pig", 6, true, 0},
+	{"tree", 26, false, 0, 0.28, true},
+	{"bush", 20, false, 0.15, 0.55, true},
+	{"rock", 14, false, 0, 0.5, true},
+	{"mushroom", 18, false, 0.2, 0.28, false},
+	{"flower", 26, false, 0.1, 0.15, false},
+	{"ball", 8, false, 0.65, 0.36, true},
+	{"sheep", 6, true, 0, 0.5, false},
+	{"pig", 6, true, 0, 0.45, false},
+}
+
+func kindHitR(kind string) float64 {
+	for _, pk := range propKinds {
+		if pk.kind == kind {
+			return pk.hitR
+		}
+	}
+	return 0.4
 }
 
 func (w *World) genProps() {
@@ -204,6 +220,8 @@ func (w *World) genProps() {
 					pos:      dir.Mul(groundRadius(dir, PropR)),
 					yaw:      w.rng.Float64() * 2 * math.Pi,
 					radius:   PropR,
+					hitR:     pk.hitR * s,
+					solid:    pk.solid,
 					grounded: true,
 					rest:     pk.rest,
 				},
@@ -259,6 +277,8 @@ func (w *World) AddPlayer(name string) (*Player, error) {
 		body: body{
 			pos:      up.Mul(groundRadius(up, PlayerR)),
 			radius:   PlayerR,
+			hitR:     PlayerHitR,
+			solid:    true,
 			grounded: true,
 		},
 	}
@@ -317,6 +337,7 @@ func (w *World) Step(dt float64) {
 	for _, pr := range w.Props {
 		w.stepProp(pr, dt)
 	}
+	w.resolveHits()
 }
 
 func (w *World) stepPlayer(p *Player, dt float64) {
@@ -370,7 +391,41 @@ func (w *World) stepPlayer(p *Player, dt float64) {
 		p.Charge = 0
 	}
 
-	if w.integrate(&p.body, dt) {
+	landed := w.integrate(&p.body, dt)
+
+	// Solid props are obstacles. A contact cancels the tick's movement instead
+	// of redirecting it: letting the tangential part through made a graze whip
+	// the player - and the camera bolted to them - around the prop at running
+	// speed, which read as the screen shaking. You stop, then steer around.
+	if p.grounded {
+		from := p.pos
+		up := p.up()
+		for _, pr := range w.Props {
+			if !pr.grounded || !pr.solid {
+				continue
+			}
+			min := p.hitR + pr.hitR + 0.02
+			if p.pos.Sub(pr.pos).Rej(up).Len() >= min {
+				continue
+			}
+			p.pos = from
+			d := from.Sub(pr.pos).Rej(up)
+			if l := d.Len(); l < min {
+				n := d.Mul(1 / math.Max(l, 1e-4))
+				if l < 1e-4 {
+					n = facing(p.yaw+math.Pi, up)
+				}
+				// never teleport out of a deep overlap (a prop respawning on
+				// top of you); walk out over a few ticks instead
+				p.pos = from.Add(n.Mul(math.Min(min-l, 0.25)))
+			}
+			p.vel = V3{}
+		}
+		up = p.up()
+		p.pos = up.Mul(groundRadius(up, p.radius))
+	}
+
+	if landed {
 		p.Stun = StunTime
 		w.onLand(&p.body)
 	}
@@ -412,6 +467,75 @@ func (w *World) stepProp(pr *Prop, dt float64) {
 	if !pr.grounded || pr.vel.Len() > 0.02 || pr.lastKick != 0 || pr.settleT == 0 {
 		pr.dirty = true
 	}
+}
+
+// resolveHits lets anything that is flying knock into anything else. Only
+// moving bodies are tested, so a quiet planet costs nothing per tick.
+func (w *World) resolveHits() {
+	var flyers []*body
+	for _, pr := range w.Props {
+		if !pr.grounded {
+			flyers = append(flyers, &pr.body)
+		}
+	}
+	for _, id := range w.order {
+		if p := w.Players[id]; !p.grounded {
+			flyers = append(flyers, &p.body)
+		}
+	}
+	for _, a := range flyers {
+		if a.hitTick != 0 && w.Tick-a.hitTick < 6 {
+			continue
+		}
+		speed := a.vel.Len()
+		if speed < 6 {
+			continue
+		}
+		for _, pr := range w.Props {
+			if b := &pr.body; b != a {
+				w.hit(a, b, speed)
+			}
+		}
+		for _, id := range w.order {
+			if b := &w.Players[id].body; b != a {
+				w.hit(a, b, speed)
+			}
+		}
+	}
+}
+
+// hit flings b away from a flying body a and pays the kicker a chain bonus.
+// b keeps no claim on a's kick, so points come from the bonus, not from a
+// second hang-time payout.
+func (w *World) hit(a, b *body, speed float64) {
+	d := b.pos.Sub(a.pos)
+	l := d.Len()
+	if l > a.hitR+b.hitR || l < 1e-6 {
+		return
+	}
+	if b.hitTick != 0 && w.Tick-b.hitTick < 6 {
+		return
+	}
+	n := d.Mul(1 / l)
+	dir := n.Mul(0.85).Add(a.up().Mul(0.35)).Norm()
+	b.vel = dir.Mul(speed * 0.75).ClampLen(escapeAt(b.pos.Len()) * 0.8)
+	b.grounded = false
+	b.airT = 0
+	b.hitTick = w.Tick
+	b.lastKick = 0
+	a.hitTick = w.Tick
+	a.vel = a.vel.Mul(0.55)
+
+	if a.lastKick == 0 {
+		return
+	}
+	k := w.Players[a.lastKick]
+	if k == nil {
+		return
+	}
+	pts := int(math.Round(ChainBase + speed*1.5))
+	k.Score += pts
+	w.Events = append(w.Events, Event{K: "chain", P: b.pos.Arr(), V: float64(pts), ID: k.ID})
 }
 
 // integrate advances one body. It reports the tick the body touched the ground,
