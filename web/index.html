@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>Planet Kick</title>
+<link rel="icon" href="data:," />
+<link rel="stylesheet" href="./style.css" />
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div id="scorebox"><span id="score">0</span><span class="label">points</span></div>
+  <div id="roster"></div>
+  <div id="charge"><div id="chargeFill"></div><div id="sweet"></div><span id="chargeHint">release near the green</span></div>
+  <div id="toast"></div>
+</div>
+
+<div id="touch">
+  <div id="stick"><div id="knob"></div></div>
+  <div id="btns">
+    <button id="jump" class="btn">JUMP</button>
+    <button id="kick" class="btn kick">KICK</button>
+  </div>
+</div>
+
+<div id="intro">
+  <h1>PLANET KICK</h1>
+  <p>Sprint into something and kick it into orbit.<br />Release the kick bar in the green for a <b>PERFECT</b> hit.</p>
+  <ul>
+    <li><b>WASD</b> run &nbsp; <b>SPACE</b> jump &nbsp; <b>K</b> hold to charge, release to kick</li>
+    <li><b>Drag</b> / <b>Q E</b> spin the world &nbsp; <b>Wheel</b> / <b>Z X</b> zoom out</li>
+    <li>Touch: stick on the left, buttons on the right</li>
+  </ul>
+  <button id="start">KICK OFF</button>
+</div>
+
+<div id="conn">connecting…</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,163 @@
+package game
+
+import (
+	"math"
+	"testing"
+)
+
+// newTestWorld gives one player at the north pole and one prop two units north
+// of them, sitting on the surface.
+func newTestWorld(t *testing.T) (*World, *Player, *Prop) {
+	t.Helper()
+	w := NewWorld(7)
+	w.Props = nil
+	p, err := w.AddPlayer("tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := p.up()
+	north := facing(0, up)
+	dir := up.Mul(math.Cos(2 / PlanetR)).Add(north.Mul(math.Sin(2 / PlanetR))).Norm()
+	ring := dir.Mul(groundRadius(dir, PropR))
+	pr := &Prop{
+		Idx:   1,
+		Kind:  "ball",
+		Scale: 1,
+		Spawn: ring,
+		body:  body{pos: ring, radius: PropR, grounded: true, rest: 0.65},
+	}
+	w.Props = []*Prop{pr}
+	return w, p, pr
+}
+
+func TestTimingMultRewardsTheSweetSpot(t *testing.T) {
+	if timingMult(SweetLo) <= timingMult(SweetLo-0.01) {
+		t.Fatal("crossing into the sweet spot must pay")
+	}
+	if timingMult(1) != 1.5 {
+		t.Fatalf("full charge multiplier = %v", timingMult(1))
+	}
+	if timingMult(0) >= timingMult(0.5) {
+		t.Fatal("multiplier should grow with charge")
+	}
+}
+
+func TestKickPowerScalesWithRunAndTiming(t *testing.T) {
+	speed := func(runFrac, charge float64) float64 {
+		w, p, pr := newTestWorld(t)
+		p.vel = facing(0, p.up()).Mul(runFrac * RunSpeed)
+		p.Charge = charge
+		w.doKick(p)
+		return pr.vel.Len()
+	}
+
+	standStill := speed(0, SweetLo)
+	sprinting := speed(1, SweetLo)
+	if sprinting <= standStill*1.5 {
+		t.Fatalf("running should matter a lot: still=%v sprint=%v", standStill, sprinting)
+	}
+	if mistimed := speed(1, 0.3); mistimed >= sprinting*0.7 {
+		t.Fatalf("mistimed kick too strong: %v vs %v", mistimed, sprinting)
+	}
+	if sprinting > escapeAt(PlanetR) {
+		t.Fatalf("kick exceeded the orbit clamp: %v > %v", sprinting, escapeAt(PlanetR))
+	}
+}
+
+// A perfect sprinting kick should throw the prop far up and bring it back with
+// points on the board, and repeated kicks in mid air must never launch anything
+// out of the world.
+func TestEverythingComesBackDown(t *testing.T) {
+	w, p, pr := newTestWorld(t)
+	p.vel = facing(0, p.up()).Mul(RunSpeed)
+	p.Charge = 1
+	w.doKick(p)
+
+	if pr.grounded {
+		t.Fatal("kick did not lift the prop")
+	}
+
+	dt := 1.0 / TickRate
+	peak := 0.0
+	landedAt := -1.0
+	for i := 0; i < TickRate*40; i++ {
+		// hammer it in mid air a few times to try to push it past escape
+		// velocity, but only while it is actually in kick range
+		if !pr.grounded && i%40 == 0 && pr.pos.Sub(p.pos).Len() < KickRange {
+			p.Charge = 1
+			p.yaw = yawOf(pr.pos.Sub(p.pos).Rej(p.up()), p.up())
+			w.doKick(p)
+		}
+		w.Step(dt)
+		peak = math.Max(peak, pr.pos.Len()-PlanetR)
+		if pr.grounded && i > 5 {
+			landedAt = w.T
+			break
+		}
+	}
+	if landedAt < 0 {
+		t.Fatal("prop never came back down")
+	}
+	if peak < 10 {
+		t.Fatalf("kick was not cartoonish enough, peak height %v", peak)
+	}
+	if p.Score <= 0 {
+		t.Fatal("kicker scored nothing")
+	}
+}
+
+func TestGravityPullsBodiesDown(t *testing.T) {
+	w, p, _ := newTestWorld(t)
+	p.pos = p.up().Mul(PlanetR + 20)
+	p.grounded = false
+	start := p.pos.Len()
+	for i := 0; i < TickRate; i++ {
+		w.Step(1.0 / TickRate)
+	}
+	if p.pos.Len() >= start-3 {
+		t.Fatalf("gravity is not pulling: %v -> %v", start, p.pos.Len())
+	}
+}
+
+// The height field is duplicated in the client, so pin its shape here.
+func TestTerrainShape(t *testing.T) {
+	lo, hi, wet, n := 1e9, -1e9, 0, 0
+	for i := 0; i < 200; i++ {
+		for j := 0; j < 100; j++ {
+			z := 1 - 2*(float64(i)+0.5)/200.0
+			a := 2 * math.Pi * float64(j) / 100.0
+			r := math.Sqrt(1 - z*z)
+			h := terrainH(V3{r * math.Cos(a), z, r * math.Sin(a)})
+			lo, hi = math.Min(lo, h), math.Max(hi, h)
+			if h < WaterLevel {
+				wet++
+			}
+			n++
+		}
+	}
+	if lo < 0 || hi > 6 {
+		t.Fatalf("terrain out of range: %v..%v", lo, hi)
+	}
+	if frac := float64(wet) / float64(n); frac < 0.05 || frac > 0.4 {
+		t.Fatalf("water should cover some but not most of the planet, got %.2f", frac)
+	}
+	if terrainH(V3{0, 1, 0}) < WaterLevel+0.3 {
+		t.Fatal("spawn pole is too close to the water line")
+	}
+}
+
+func TestSnapshotOnlySendsMovedProps(t *testing.T) {
+	w, _, pr := newTestWorld(t)
+	if s := w.Snapshot(); len(s.O) != 0 {
+		t.Fatalf("static props should not be sent, got %d", len(s.O))
+	}
+	pr.vel = V3{0, 0, 0}
+	pr.pos = pr.pos.Mul(1.0001)
+	pr.dirty = true
+	if s := w.Snapshot(); len(s.O) != 1 {
+		t.Fatalf("moved prop missing from snapshot: %d", len(s.O))
+	}
+	if s := w.Snapshot(); len(s.O) != 0 {
+		t.Fatal("dirty flag was not cleared")
+	}
+}

@@ -1,0 +1,623 @@
+// Package game holds the authoritative simulation: a small spherical planet
+// where everything kickable flies a ballistic arc and tumbles back down.
+package game
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"math/rand"
+)
+
+const (
+	PlanetR    = 30.0 // planet radius, world units ~ metres
+	SurfaceG   = 30.0 // gravity at the surface
+	TickRate   = 30   // server ticks per second
+	RunSpeed   = 9.0  // top run speed
+	AirControl = 6.0  // how hard you can steer while flying (m/s^2)
+	JumpSpeed  = 11.0 // upward pop off the ground
+	KickRange  = 8.0  // reach of a kick
+	KickCone   = 0.45 // cos of the half angle of the kick cone
+	MaxKick    = 30.0 // kick speed at full charge, full sprint, perfect timing
+	ChargeTime = 0.9  // seconds empty -> full (the bar ping-pongs)
+	SweetLo    = 0.85 // charge above this is a perfect kick
+	StunTime   = 0.45 // can't act right after landing
+	RespawnT   = 12.0 // props pop back to where they grew after this long
+	PlayerR    = 0.9  // body height above surface
+	PropR      = 0.4
+	MaxPlayers = 12
+	WaterLevel = 0.75 // sea level above the base sphere
+	WaterSpeed = 0.55 // movement multiplier while wading
+)
+
+var (
+	gravConst = SurfaceG * PlanetR * PlanetR // GM
+)
+
+// terrainH is how far the ground stands above the base sphere at a unit
+// direction. The client mirrors this exactly (web/src/view.js terrainH); keep
+// the constants in sync or players will float or sink on the hills.
+func terrainH(d V3) float64 {
+	n := math.Sin(d.X*3.9+0.7)*math.Cos(d.Y*3.3-0.3) +
+		0.55*math.Sin(d.Z*5.4+1.9)*math.Cos(d.X*6.1+0.4) +
+		0.3*math.Sin(d.Y*8.3+2.2)*math.Sin(d.Z*7.1-1.1)
+	return math.Max(0, 1.55+n*1.5)
+}
+
+// groundRadius is the distance from the planet centre at which a body of the
+// given radius rests under direction dir (dir must be unit length).
+func groundRadius(dir V3, radius float64) float64 {
+	return PlanetR + terrainH(dir) + radius
+}
+
+func inWater(dir V3) bool { return terrainH(dir) < WaterLevel }
+
+// escapeAt is the speed at which a body at radius r would leave the planet
+// forever. Kicks are clamped below it so nothing ever gets lost in space.
+func escapeAt(r float64) float64 { return math.Sqrt(2 * gravConst / r) }
+
+var (
+	ErrFull = errors.New("world is full")
+)
+
+// Input is one client intent sample. Move is a world-space direction; the
+// server projects it onto the surface tangent so the client never has to know
+// about sphere frames.
+type Input struct {
+	Move V3
+	Jump bool // one-shot per tick
+	Kick bool // held down
+}
+
+// body is the shared physics state of a player or a prop.
+type body struct {
+	pos      V3
+	vel      V3
+	yaw      float64
+	radius   float64
+	grounded bool
+	airT     float64 // seconds in the air (drives tumble + score)
+	lastKick int     // player who last kicked it
+	rest     float64 // bounciness on landing
+}
+
+func (b *body) up() V3 { return b.pos.Norm() }
+
+type Player struct {
+	ID     int
+	Name   string
+	Score  int
+	Stun   float64
+	Charge float64
+	dir    float64 // charge bar direction, +1 up -1 down
+	kick   bool    // was holding kick last tick
+	in     Input
+	body
+}
+
+type Prop struct {
+	Idx     int
+	Kind    string
+	Scale   float64
+	Spawn   V3
+	hop     bool // animals wander on their own
+	hopT    float64
+	settleT float64
+	dirty   bool // moved since the last broadcast
+	body
+}
+
+// Event is a one-tick spark for the client: popups and effects.
+type Event struct {
+	K  string     `json:"k"` // kick | perfect | score | whiff
+	P  [3]float64 `json:"p"`
+	V  float64    `json:"v,omitempty"`
+	ID int        `json:"id,omitempty"` // kicker
+	O  int        `json:"o"`            // what got kicked (prop index or player id)
+	Pl bool       `json:"pl,omitempty"` // O refers to a player
+}
+
+type World struct {
+	T       float64
+	Tick    uint64
+	Players map[int]*Player
+	order   []int
+	Props   []*Prop
+	Events  []Event
+	nextID  int
+	rng     *rand.Rand
+}
+
+// NewWorld generates a seeded planet. Both the shape and the props come from
+// the server, so clients only ever render what they are told.
+func NewWorld(seed int64) *World {
+	w := &World{
+		Players: map[int]*Player{},
+		rng:     rand.New(rand.NewSource(seed)),
+		nextID:  1, // 0 means "nobody kicked it"
+	}
+	w.genProps()
+	return w
+}
+
+// --- planet frames -------------------------------------------------------
+// yaw is measured on the tangent plane: 0 points north, +pi/2 points east.
+// The client uses the exact same formulas so facing and prop orientation agree.
+
+func frame(up V3) (east, north V3) {
+	ref := V3{0, 1, 0}
+	if math.Abs(up.Y) > 0.99 {
+		ref = V3{1, 0, 0}
+	}
+	east = ref.Cross(up).Norm()
+	north = up.Cross(east).Norm()
+	return
+}
+
+func facing(yaw float64, up V3) V3 {
+	east, north := frame(up)
+	return north.Mul(math.Cos(yaw)).Add(east.Mul(math.Sin(yaw)))
+}
+
+func yawOf(dir, up V3) float64 {
+	east, north := frame(up)
+	return math.Atan2(dir.Dot(east), dir.Dot(north))
+}
+
+// --- props ---------------------------------------------------------------
+
+var propKinds = []struct {
+	kind string
+	n    int
+	hop  bool
+	rest float64
+}{
+	{"tree", 26, false, 0},
+	{"bush", 20, false, 0.15},
+	{"rock", 14, false, 0},
+	{"mushroom", 18, false, 0.2},
+	{"flower", 26, false, 0.1},
+	{"ball", 8, false, 0.65},
+	{"sheep", 6, true, 0},
+	{"pig", 6, true, 0},
+}
+
+func (w *World) genProps() {
+	var dirs []V3
+	for _, pk := range propKinds {
+		for i := 0; i < pk.n; i++ {
+			dir, ok := w.freeSpot(dirs)
+			if !ok {
+				continue
+			}
+			dirs = append(dirs, dir)
+			s := 0.8 + w.rng.Float64()*0.5
+			w.Props = append(w.Props, &Prop{
+				Idx:   len(w.Props) + 1, // 0 means "no target" on the wire
+				Kind:  pk.kind,
+				Scale: s,
+				Spawn: dir.Mul(groundRadius(dir, PropR)),
+				hop:   pk.hop,
+				hopT:  1 + w.rng.Float64()*4,
+				body: body{
+					pos:      dir.Mul(groundRadius(dir, PropR)),
+					yaw:      w.rng.Float64() * 2 * math.Pi,
+					radius:   PropR,
+					grounded: true,
+					rest:     pk.rest,
+				},
+			})
+		}
+	}
+}
+
+// freeSpot picks a surface direction that is away from the spawn pole and from
+// props already placed.
+func (w *World) freeSpot(taken []V3) (V3, bool) {
+	for attempt := 0; attempt < 40; attempt++ {
+		z := w.rng.Float64()*2 - 1
+		a := w.rng.Float64() * 2 * math.Pi
+		r := math.Sqrt(math.Max(0, 1-z*z))
+		dir := V3{r * math.Cos(a), z, r * math.Sin(a)}
+		if dir.Y > 0.9 { // keep the spawn hill clear
+			continue
+		}
+		if terrainH(dir) < WaterLevel+0.12 { // nothing grows in the lake
+			continue
+		}
+		ok := true
+		for _, t := range taken {
+			if t.Dot(dir) > math.Cos(3.0/PlanetR*2) { // ~2-3 units apart
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return dir, true
+		}
+	}
+	return V3{}, false
+}
+
+// --- players -------------------------------------------------------------
+
+func (w *World) AddPlayer(name string) (*Player, error) {
+	if len(w.Players) >= MaxPlayers {
+		return nil, ErrFull
+	}
+	id := w.nextID
+	w.nextID++
+	if name == "" {
+		name = fmt.Sprintf("player %d", id)
+	}
+	a := float64(id) * 2.4
+	up := V3{math.Cos(a) * 0.12, 1, math.Sin(a) * 0.12}.Norm()
+	p := &Player{
+		ID:   id,
+		Name: name,
+		body: body{
+			pos:      up.Mul(groundRadius(up, PlayerR)),
+			radius:   PlayerR,
+			grounded: true,
+		},
+	}
+	w.Players[id] = p
+	w.order = append(w.order, id)
+	w.SpawnPlayer(p)
+	return p, nil
+}
+
+func (w *World) RemovePlayer(id int) {
+	if _, ok := w.Players[id]; !ok {
+		return
+	}
+	delete(w.Players, id)
+	for i, v := range w.order {
+		if v == id {
+			w.order = append(w.order[:i], w.order[i+1:]...)
+			break
+		}
+	}
+	// Nobody keeps credit for a kick by a player that left.
+	for _, pr := range w.Props {
+		if pr.lastKick == id {
+			pr.lastKick = 0
+		}
+	}
+}
+
+func (w *World) SpawnPlayer(p *Player) {
+	a := float64(p.ID) * 2.4
+	up := V3{math.Cos(a) * 0.12, 1, math.Sin(a) * 0.12}.Norm()
+	p.pos = up.Mul(groundRadius(up, PlayerR))
+	p.vel = V3{}
+	p.airT = 0
+	p.grounded = true
+	p.lastKick = 0
+	p.Stun = 0
+	p.Charge = 0
+	p.dir = 1
+}
+
+func (w *World) SetInput(id int, in Input) {
+	if p, ok := w.Players[id]; ok {
+		p.in = in
+	}
+}
+
+// --- simulation ----------------------------------------------------------
+
+func (w *World) Step(dt float64) {
+	w.T += dt
+	w.Tick++
+	for _, id := range w.order {
+		w.stepPlayer(w.Players[id], dt)
+	}
+	for _, pr := range w.Props {
+		w.stepProp(pr, dt)
+	}
+}
+
+func (w *World) stepPlayer(p *Player, dt float64) {
+	in := p.in
+	p.in.Jump = false
+	if p.Stun > 0 {
+		p.Stun -= dt
+	}
+
+	up := p.up()
+	mv := in.Move.Rej(up)
+	if mv.Len() > 1 {
+		mv = mv.Norm()
+	}
+
+	if p.Stun <= 0 && mv.Len() > 0.1 {
+		p.yaw = yawOf(mv, up)
+	}
+
+	if p.grounded && p.Stun <= 0 {
+		vt := p.vel.Rej(up)
+		speed := RunSpeed
+		if inWater(up) {
+			speed *= WaterSpeed
+		}
+		p.vel = vt.Add(mv.Mul(speed).Sub(vt).Mul(1 - math.Exp(-dt*14)))
+		if in.Jump {
+			p.vel = p.vel.Add(up.Mul(JumpSpeed))
+			p.grounded = false
+		}
+	}
+
+	// Kick: hold to charge, release to swing. The bar ping-pongs so releasing
+	// at the wrong moment costs you.
+	if in.Kick && p.Stun <= 0 {
+		if !p.kick {
+			p.Charge = 0
+			p.dir = 1
+		}
+		p.kick = true
+		p.Charge += p.dir * dt / ChargeTime
+		if p.Charge >= 1 {
+			p.Charge, p.dir = 1, -1
+		}
+		if p.Charge <= 0 {
+			p.Charge, p.dir = 0, 1
+		}
+	} else if p.kick {
+		p.kick = false
+		w.doKick(p)
+		p.Charge = 0
+	}
+
+	if w.integrate(&p.body, dt) {
+		p.Stun = StunTime
+		w.onLand(&p.body)
+	}
+}
+
+func (w *World) stepProp(pr *Prop, dt float64) {
+	up := pr.up()
+	if pr.grounded && pr.hop && pr.lastKick == 0 {
+		pr.hopT -= dt
+		if pr.hopT <= 0 {
+			pr.hopT = 2 + w.rng.Float64()*4
+			east, north := frame(up)
+			a := w.rng.Float64() * 2 * math.Pi
+			dir := north.Mul(math.Cos(a)).Add(east.Mul(math.Sin(a)))
+			pr.vel = dir.Mul(2.5).Add(up.Mul(4.5))
+			pr.yaw = a
+			pr.grounded = false
+		}
+	}
+	if pr.grounded {
+		pr.vel = pr.vel.Mul(math.Max(0, 1-4*dt))
+		if pr.vel.Len() < 0.02 {
+			pr.vel = V3{}
+		}
+	}
+	if w.integrate(&pr.body, dt) {
+		pr.settleT = 0
+		w.onLand(&pr.body)
+	}
+	if pr.grounded {
+		pr.settleT += dt
+		if pr.settleT > RespawnT {
+			pr.pos = pr.Spawn
+			pr.vel = V3{}
+			pr.settleT = 0
+			pr.dirty = true
+		}
+	}
+	if !pr.grounded || pr.vel.Len() > 0.02 || pr.lastKick != 0 || pr.settleT == 0 {
+		pr.dirty = true
+	}
+}
+
+// integrate advances one body. It reports the tick the body touched the ground,
+// which is where flight time turns into points.
+func (w *World) integrate(b *body, dt float64) (landed bool) {
+	if b.grounded {
+		// Walk along the tangent, then snap back onto the terrain under us.
+		b.pos = b.pos.Add(b.vel.Mul(dt))
+		up := b.pos.Norm()
+		b.pos = up.Mul(groundRadius(up, b.radius))
+		b.vel = b.vel.Rej(up)
+		return false
+	}
+
+	r := math.Max(b.pos.Len(), 1)
+	up := b.pos.Mul(1 / r)
+	b.vel = b.vel.Sub(up.Mul(gravConst / (r * r) * dt))
+	b.pos = b.pos.Add(b.vel.Mul(dt))
+	b.airT += dt
+
+	up = b.pos.Norm()
+	if r = b.pos.Len(); r <= groundRadius(up, b.radius) {
+		b.pos = up.Mul(groundRadius(up, b.radius))
+		vr := b.vel.Dot(up)
+		if vr < 0 {
+			if b.rest > 0 && -vr > 4 {
+				// bouncy props give one hop before settling; onLand still
+				// awards the kicker on this first touch.
+				b.vel = b.vel.Sub(up.Mul(vr * (1 + b.rest)))
+				return true
+			}
+			b.vel = b.vel.Sub(up.Mul(vr))
+		}
+		b.grounded = true
+		return true
+	}
+	return false
+}
+
+func timingMult(charge float64) float64 {
+	if charge >= SweetLo {
+		return 1.5
+	}
+	return 0.45 + 0.55*(charge/SweetLo)
+}
+
+func (w *World) doKick(p *Player) {
+	up := p.up()
+	fwd := facing(p.yaw, up)
+	c := p.Charge
+	run := clamp(p.vel.Rej(up).Len()/RunSpeed, 0, 1)
+	mult := timingMult(c)
+	power := MaxKick * c * (0.3 + 0.7*run) * mult
+
+	t, tid, tPlayer := w.findTarget(p, fwd, up)
+	if t == nil {
+		w.Events = append(w.Events, Event{K: "whiff", P: p.pos.Add(fwd.Mul(3)).Arr()})
+		return
+	}
+
+	// Every kick lifts as well as pushes, so the arc always comes back down.
+	dir := fwd.Mul(0.8).Add(up.Mul(0.9)).Norm()
+	r := math.Max(t.pos.Len(), 1)
+	t.vel = t.vel.Add(dir.Mul(power)).ClampLen(escapeAt(r) * 0.8)
+	t.grounded = false
+	t.airT = 0
+	t.lastKick = p.ID
+
+	kind := "kick"
+	if mult >= 1.5 {
+		kind = "perfect"
+	}
+	w.Events = append(w.Events, Event{K: kind, P: t.pos.Arr(), V: math.Round(power), ID: p.ID, O: tid, Pl: tPlayer})
+}
+
+func (w *World) findTarget(p *Player, fwd, up V3) (*body, int, bool) {
+	var best *body
+	bestID, bestPl := 0, false
+	bestD := KickRange
+	try := func(b *body, id int, isPlayer bool) {
+		d := b.pos.Sub(p.pos)
+		l := d.Len()
+		if l > bestD || l < 1e-6 {
+			return
+		}
+		if d.Mul(1/l).Dot(fwd) < KickCone {
+			return
+		}
+		best, bestD, bestID, bestPl = b, l, id, isPlayer
+	}
+	for _, id := range w.order {
+		if id == p.ID {
+			continue
+		}
+		q := w.Players[id]
+		if q.grounded && q.Stun > 0 {
+			continue // freshly landed players get a moment
+		}
+		try(&q.body, id, true)
+	}
+	for _, pr := range w.Props {
+		try(&pr.body, pr.Idx, false)
+	}
+	return best, bestID, bestPl
+}
+
+func (w *World) onLand(b *body) {
+	at := b.airT
+	b.airT = 0
+	if at > 0.15 && inWater(b.pos.Norm()) {
+		w.Events = append(w.Events, Event{K: "splash", P: b.pos.Arr()})
+	}
+	if b.lastKick == 0 || at < 0.5 {
+		b.lastKick = 0
+		return
+	}
+	if k := w.Players[b.lastKick]; k != nil {
+		pts := int(math.Round(10 + at*35))
+		k.Score += pts
+		w.Events = append(w.Events, Event{K: "score", P: b.pos.Arr(), V: float64(pts), ID: k.ID})
+	}
+	b.lastKick = 0
+}
+
+// --- wire format ---------------------------------------------------------
+
+type PState struct {
+	I  int        `json:"i"`
+	N  string     `json:"n"`
+	P  [3]float64 `json:"p"`
+	Y  float64    `json:"y"`
+	S  int        `json:"s"` // 0 grounded, 1 airborne, 2 stunned
+	A  float64    `json:"a"` // air time
+	C  float64    `json:"c"` // charge 0..1
+	Sc int        `json:"sc"`
+	Tg int        `json:"tg,omitempty"` // what a kick would hit right now
+	Tp bool       `json:"tp,omitempty"` // Tg refers to a player
+}
+
+type BState struct {
+	I int        `json:"i"`
+	P [3]float64 `json:"p"`
+	A float64    `json:"a"`
+	G bool       `json:"g"`
+}
+
+type Snapshot struct {
+	T string   `json:"t"` // "s"
+	K uint64   `json:"k"`
+	P []PState `json:"p"`
+	O []BState `json:"o,omitempty"`
+	E []Event  `json:"e,omitempty"`
+}
+
+func (w *World) Snapshot() Snapshot {
+	s := Snapshot{T: "s", K: w.Tick, P: make([]PState, 0, len(w.order)), E: w.Events}
+	for _, id := range w.order {
+		p := w.Players[id]
+		st := 0
+		if !p.grounded {
+			st = 1
+		}
+		if p.Stun > 0 {
+			st = 2
+		}
+		_, tid, tPl := w.findTarget(p, facing(p.yaw, p.up()), p.up())
+		s.P = append(s.P, PState{
+			I: id, N: p.Name, P: p.pos.Arr(), Y: r3(p.yaw), S: st,
+			A: r3(p.airT), C: r3(p.Charge), Sc: p.Score, Tg: tid, Tp: tPl,
+		})
+	}
+	for _, pr := range w.Props {
+		if !pr.dirty {
+			continue
+		}
+		s.O = append(s.O, BState{I: pr.Idx, P: pr.pos.Arr(), A: r3(pr.airT), G: pr.grounded})
+		pr.dirty = false
+	}
+	w.Events = nil
+	return s
+}
+
+type PropDef struct {
+	I int        `json:"i"`
+	K string     `json:"k"`
+	P [3]float64 `json:"p"`
+	Y float64    `json:"y"`
+	S float64    `json:"s"`
+}
+
+type Welcome struct {
+	T     string    `json:"t"` // "w"
+	You   int       `json:"you"`
+	R     float64   `json:"r"`
+	PropR float64   `json:"pr"` // physics centre height of a resting prop
+	Water float64   `json:"water"`
+	Props []PropDef `json:"props"`
+	Kick  float64   `json:"kick"`
+	Sweet float64   `json:"sweet"`
+}
+
+func (w *World) Welcome(id int) Welcome {
+	m := Welcome{T: "w", You: id, R: PlanetR, PropR: PropR, Water: WaterLevel, Kick: MaxKick, Sweet: SweetLo}
+	for _, pr := range w.Props {
+		m.Props = append(m.Props, PropDef{
+			I: pr.Idx, K: pr.Kind, P: pr.pos.Arr(), Y: r3(pr.yaw), S: r3(pr.Scale),
+		})
+	}
+	return m
+}

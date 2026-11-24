@@ -1,0 +1,96 @@
+# Planet Kick
+
+A tiny multiplayer planet where you sprint into things and kick them into orbit.
+Hold the kick to charge, release inside the green zone for a **PERFECT** hit.
+Run speed + timing decide how far they go — every flight is real ballistics, so
+longer hang time means more points for whoever kicked it.
+
+## Run it
+
+```bash
+go run .                       # http://localhost:8080, players saved in ./planetkick.db
+go run . -addr :9000 -seed 42
+go run . -db /tmp/pk.db        # pick the sqlite file ("" = in memory)
+```
+
+Players are remembered: the browser keeps a random token in `localStorage`, and
+the server looks up the name and total score for it. Refresh the page or
+restart the server and you come back as the same animal with the same score.
+First-timers get a random name like "Sneaky Capybara".
+
+Two terminal windows or two devices on the same network: open the same URL.
+`-seed` changes the planet's props (identical for everyone connected).
+
+No build step, no npm. The client is plain ES modules and pulls three.js from
+a CDN (`web/index.html` import map); the binary serves `./web` straight off
+disk, so editing a `.js` file only needs a browser refresh.
+
+## Controls
+
+| Action | Keyboard | Touch |
+| --- | --- | --- |
+| Run | WASD / arrows | left stick |
+| Jump | Space | JUMP |
+| Kick (hold, release) | K / J / Shift | KICK |
+| Spin the world | drag / Q E | drag |
+| Zoom out (see the whole planet) | wheel / Z X | — |
+
+## How it works
+
+```
+main.go                     HTTP + websocket hub, 30Hz tick, one snapshot broadcast
+internal/game/game.go       authoritative sim: sphere walking, ballistics, kicks, score
+internal/game/vec.go        the three vector ops it needs
+web/src/main.js             loop, input -> server, smooth snapshots, HUD
+web/src/view.js             three.js scene: planet, props, players, camera, popups
+web/src/input.js            keyboard + touch
+web/src/net.js              websocket with reconnect + the persistent player token
+internal/store/store.go     Store interface + sqlite implementation (WAL, one writer)
+```
+
+- **Landscape.** One shared height field (`terrainH` in Go and mirrored in
+  `view.js`) gives the planet rolling hills and basins; the ground you stand on
+  is `PlanetR + terrainH(dir)`. Lakes are just terrain below `WaterLevel` — the
+  sea is a translucent shell the land pokes through, and wading slows you to
+  55% speed. Props are only planted on dry ground.
+- **Persistence.** `internal/store` is the only package that knows about a
+  database. `Store` is three methods (`Load`, `Create`, `SaveScore`); swapping
+  sqlite for Postgres means writing one file. Scores are queued off the tick
+  thread and written only when they change.
+- **Server authoritative.** Clients only send intent (`move` world direction,
+  jump edge, kick held). Nothing is trusted.
+- **Sphere physics.** Gravity is `GM/r²` toward the origin. Nothing is ever
+  allowed past 80% of escape velocity at its current altitude, so whatever you
+  kick always comes back. Grounded bodies snap to the surface and keep only
+  tangent velocity, which is why you can run around the globe.
+- **Kick power** = `MaxKick * charge * (0.3 + 0.7 * run) * timing`. `timing` is
+  1.5 inside the sweet spot, down to 0.45 for a half-charged tap. Holding the
+  kick makes the bar ping-pong, so you can overshoot the green.
+- **Aim cursor.** The server puts the current kick target in every snapshot
+  (`tg` / `tp`), so the client can ring it before you even charge. Your own body
+  gets a ground ring and a chevron that turns green in the perfect window.
+- **Score** is granted when the kicked thing lands: `10 + hangTime * 35`.
+  Kick a player and they ragdoll (client tumbles them by air time).
+
+## Tests
+
+```bash
+go test ./...
+```
+
+The tests cover kick scaling, gravity, the orbit clamp (kicking something over
+and over must still bring it down) and the snapshot's dirty-prop filter.
+
+## Known shortcuts
+
+- No client-side prediction: your own player is server state with smoothing, so
+  input lag equals your ping. Fine on LAN, needs prediction + reconciliation for
+  high latency.
+- No player-vs-player collision, no collision with props.
+- Two tabs share one token, so they share one saved score and the last writer
+  wins. Kick the older session instead if that ever matters.
+- Terrain height is a pure function duplicated on both sides — if you change it
+  in `game.go`, change it in `view.js` too (the client has no heightmap).
+- Player coats come from a fixed palette (no greens) so you never blend into the
+  planet; `window.PK` in the console exposes the client state for poking at.
+- Props respawn at their spawn point 12s after they come to rest.
