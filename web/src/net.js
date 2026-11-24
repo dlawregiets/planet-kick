@@ -26,22 +26,26 @@ function token() {
 export function connect({ onWelcome, onSnapshot, onStatus }) {
   let ws = null;
   let retry = 0;
+  let full = false;
 
   function open() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     ws = new WebSocket(`${proto}://${location.host}/ws?p=${token()}`);
     ws.onopen = () => {
       retry = 0;
+      full = false;
       onStatus('live');
     };
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data);
       if (m.t === 'w') onWelcome(m);
       else if (m.t === 's') onSnapshot(m);
+      else if (m.t === 'full') full = true;
     };
     ws.onclose = () => {
-      onStatus('reconnecting…');
-      setTimeout(open, Math.min(400 * ++retry, 4000));
+      // a full server is worth retrying, just not every half second
+      onStatus(full ? 'server full' : 'reconnecting…');
+      setTimeout(open, full ? 5000 : Math.min(400 * ++retry, 4000));
     };
     ws.onerror = () => ws.close();
   }

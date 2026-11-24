@@ -29,7 +29,7 @@ const (
 	TouchHeight = 2.0  // props further than this above/below you are not underfoot
 	ChainBase   = 40   // points for knocking one moving object into another
 	PropR       = 0.4
-	MaxPlayers  = 12
+	MaxPlayers  = 25
 	WaterLevel  = -0.55 // sea level: below the flat ground, inside the bowls
 	WaterSpeed  = 0.55  // movement multiplier while wading
 )
@@ -303,9 +303,23 @@ func (w *World) RemovePlayer(id int) {
 	}
 }
 
+// spawnDir is a fixed point in a Fibonacci spiral over the planet: evenly
+// spread at any count, so 25 players do not all land on the same hill.
+func spawnDir(id int) V3 {
+	const golden = 2.399963229728653 // radians, keeps every neighbour apart
+	z := 1 - 2*(float64(id%MaxPlayers)+0.5)/MaxPlayers
+	a := float64(id) * golden
+	r := math.Sqrt(math.Max(0, 1-z*z))
+	return V3{r * math.Cos(a), z, r * math.Sin(a)}
+}
+
 func (w *World) SpawnPlayer(p *Player) {
-	a := float64(p.ID) * 2.4
-	up := V3{math.Cos(a) * 0.12, 1, math.Sin(a) * 0.12}.Norm()
+	up := spawnDir(p.ID)
+	// a lake is no place to appear: slide along the latitude circle until dry
+	for k := 0; k < 8 && inWater(up); k++ {
+		a := 0.37
+		up = V3{up.X*math.Cos(a) - up.Z*math.Sin(a), up.Y, up.X*math.Sin(a) + up.Z*math.Cos(a)}
+	}
 	p.pos = up.Mul(groundRadius(up, PlayerR))
 	p.vel = V3{}
 	p.airT = 0

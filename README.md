@@ -137,12 +137,30 @@ Targeted at tablets, which are fill-rate bound:
   the corner. If `js` is small but fps is low, the device is GPU-bound; if `js`
   is large, it is CPU- or software-rendering bound.
 
+## Capacity
+
+- `MaxPlayers = 25`. Spawns are a Fibonacci spiral over the whole planet, nudged
+  along their latitude if the spot is a lake, so the 25th player never appears
+  inside the first (closest pair: ~13m).
+- The simulation is not the limit: 25 players connected held a clean 30Hz at
+  ~11% of one core (measured through the tick loop and every socket).
+- Bandwidth is the limit. Every snapshot carries every player and goes to every
+  client, so traffic grows with the square of the count: measured 2.7KB per
+  snapshot, ~90KB/s per client, ~18Mbit/s in total at 25. Binary snapshots or
+  nearby-only players would be the next move past that; on a LAN or tailnet it
+  is nothing.
+- The joined player is refused with `{"t":"full"}` and the browser says
+  "server full" instead of retrying silently forever.
+- Client draw calls grow with the crowd: 195 with one player, 464 with 25. Still
+  fine on a real GPU; it is the number to watch on a weak tablet.
+
 ## Known shortcuts
 
 - No client-side prediction: your own player is server state with smoothing, so
   input lag equals your ping. Fine on LAN, needs prediction + reconciliation for
   high latency.
-- No player-vs-player collision, no collision with props.
+- No player-vs-player collision: bodies pass through each other (props are
+  solid, players are not).
 - Two tabs share one token, so they share one saved score and the last writer
   wins. Kick the older session instead if that ever matters.
 - Terrain height is a pure function duplicated on both sides — if you change it

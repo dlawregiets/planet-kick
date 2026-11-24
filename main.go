@@ -154,7 +154,10 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 	p, err := h.w.AddPlayer(acct.Name)
 	if err != nil {
 		h.mu.Unlock()
+		// say why, or the browser just retries silently forever
+		ws.WriteMessage(websocket.TextMessage, []byte(`{"t":"full"}`))
 		ws.Close()
+		log.Printf("refused %q: %v (%d online)", acct.Name, err, len(h.cs))
 		return
 	}
 	p.Score = acct.Score

@@ -378,6 +378,43 @@ func TestWetAnimalKeepsWalking(t *testing.T) {
 	}
 }
 
+// Every player gets their own patch of planet, and never a lake.
+func TestSpawnsSpreadOut(t *testing.T) {
+	w := NewWorld(1)
+	for i := 0; i < MaxPlayers; i++ {
+		if _, err := w.AddPlayer(""); err != nil {
+			t.Fatalf("player %d: %v", i+1, err)
+		}
+	}
+	closest := math.Inf(1)
+	for i, a := range w.order {
+		pa := w.Players[a]
+		if inWater(pa.up()) {
+			t.Fatalf("player %d spawned in a lake", a)
+		}
+		for _, b := range w.order[i+1:] {
+			if d := pa.pos.Sub(w.Players[b].pos).Len(); d < closest {
+				closest = d
+			}
+		}
+	}
+	if closest < 8 {
+		t.Fatalf("the two closest spawns are %.1fm apart, they want to be spread", closest)
+	}
+}
+
+func TestWorldFillsUp(t *testing.T) {
+	w := NewWorld(1)
+	for i := 0; i < MaxPlayers; i++ {
+		if _, err := w.AddPlayer(""); err != nil {
+			t.Fatalf("player %d: %v", i+1, err)
+		}
+	}
+	if _, err := w.AddPlayer(""); err != ErrFull {
+		t.Fatalf("player %d: got %v, want ErrFull", MaxPlayers+1, err)
+	}
+}
+
 func TestGravityPullsBodiesDown(t *testing.T) {
 	w, p, _ := newTestWorld(t)
 	p.pos = p.up().Mul(PlanetR + 20)
