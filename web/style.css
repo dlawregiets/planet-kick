@@ -11,7 +11,9 @@ html, body {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  background: #0a0e22;
+  /* the sky: the renderer clears to transparent and this shows through */
+  background:
+    radial-gradient(130% 95% at 50% 120%, #2b5288 0%, #1b3564 24%, #0d1738 52%, #05070f 100%);
   color: #fff;
   font-family: "Comic Sans MS", "Chalkboard SE", "Segoe UI", system-ui, sans-serif;
   font-weight: 700;

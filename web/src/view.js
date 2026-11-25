@@ -202,10 +202,11 @@ export function createView(canvas) {
   // in bandwidth, and the resolution ladder already supersamples on fast ones.
   const coarse = matchMedia('(pointer: coarse)').matches;
   const renderer = new THREE.WebGLRenderer({
-    canvas, antialias: !coarse, powerPreference: 'high-performance',
+    canvas, antialias: !coarse, alpha: true, powerPreference: 'high-performance',
   });
   renderer.setPixelRatio(Math.min(devicePixelRatio, DPR_STEPS[0]));
-  renderer.setClearColor(PAL.sky, 1);
+  // the sky is a CSS gradient behind the canvas, so it costs no fill at all
+  renderer.setClearColor(PAL.sky, 0);
 
   const scene = new THREE.Scene();
 
