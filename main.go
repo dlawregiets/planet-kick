@@ -84,9 +84,11 @@ func (c *client) trySend(b []byte) {
 	}
 }
 
-type scoreUpdate struct {
-	id    int64
-	score int
+type statsUpdate struct {
+	id     int64
+	score  int
+	kicks  int
+	kicked int
 }
 
 type hub struct {
@@ -94,7 +96,7 @@ type hub struct {
 	w     *game.World
 	cs    map[int]*client
 	store store.Store
-	saves chan scoreUpdate
+	saves chan statsUpdate
 }
 
 func (h *hub) run() {
@@ -113,9 +115,9 @@ func (h *hub) run() {
 		// persist only when the number actually changed; the writer goroutine
 		// keeps a slow disk out of the tick
 		for id, c := range h.cs {
-			if p, ok := h.w.Players[id]; ok && p.Score != c.acct.Score {
-				c.acct.Score = p.Score
-				h.saves <- scoreUpdate{id: c.acct.ID, score: p.Score}
+			if p, ok := h.w.Players[id]; ok && (p.Score != c.acct.Score || p.Kicks != c.acct.Kicks || p.Kicked != c.acct.Kicked) {
+				c.acct.Score, c.acct.Kicks, c.acct.Kicked = p.Score, p.Kicks, p.Kicked
+				h.saves <- statsUpdate{id: c.acct.ID, score: p.Score, kicks: p.Kicks, kicked: p.Kicked}
 			}
 		}
 		snap, err := json.Marshal(h.w.Snapshot())
@@ -126,6 +128,16 @@ func (h *hub) run() {
 		}
 		h.mu.Unlock()
 	}
+}
+
+// revalidate marks the static files as no-cache: the browser keeps them but
+// asks first, so a phone that cannot force a reload still picks up a new build
+// and an unchanged file costs a 304, not a download.
+func revalidate(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		h.ServeHTTP(w, r)
+	})
 }
 
 var upgrader = websocket.Upgrader{
@@ -161,6 +173,7 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Score = acct.Score
+	p.Kicks, p.Kicked = acct.Kicks, acct.Kicked
 	c := &client{id: p.ID, ws: ws, out: make(chan []byte, 32), acct: acct}
 	h.cs[p.ID] = c
 	welcome := h.w.Welcome(p.ID)
@@ -219,12 +232,12 @@ func randomName() string {
 		nameAnimals[rand.IntN(len(nameAnimals))]
 }
 
-// saveScores drains score updates off the tick thread.
-func saveScores(st store.Store, ch <-chan scoreUpdate) {
+// saveStats drains score and kick updates off the tick thread.
+func saveStats(st store.Store, ch <-chan statsUpdate) {
 	ctx := context.Background()
 	for u := range ch {
-		if err := st.SaveScore(ctx, u.id, u.score); err != nil {
-			log.Printf("save score for %d: %v", u.id, err)
+		if err := st.SaveStats(ctx, u.id, u.score, u.kicks, u.kicked); err != nil {
+			log.Printf("save stats for %d: %v", u.id, err)
 		}
 	}
 }
@@ -242,13 +255,13 @@ func main() {
 	}
 	defer st.Close()
 
-	h := &hub{w: game.NewWorld(*seed), cs: map[int]*client{}, store: st, saves: make(chan scoreUpdate, 256)}
-	go saveScores(st, h.saves)
+	h := &hub{w: game.NewWorld(*seed), cs: map[int]*client{}, store: st, saves: make(chan statsUpdate, 256)}
+	go saveStats(st, h.saves)
 	go h.run()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", h.handleWS)
-	mux.Handle("/", http.FileServer(http.Dir(*web)))
+	mux.Handle("/", revalidate(http.FileServer(http.Dir(*web))))
 
 	log.Printf("planet kick on %s (web: %s, db: %s)", *addr, *web, *db)
 	log.Fatal(http.ListenAndServe(*addr, mux))

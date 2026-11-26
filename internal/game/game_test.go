@@ -471,3 +471,57 @@ func TestSnapshotOnlySendsMovedProps(t *testing.T) {
 		t.Fatal("dirty flag was not cleared")
 	}
 }
+
+// Kicks are counted against other players: one for the kicker, one for the
+// target, and only ever one way round.
+func TestKickCountersCountPlayers(t *testing.T) {
+	w, p, _ := newTestWorld(t)
+	w.Props = nil
+	up := p.up()
+	north := facing(0, up)
+	q, err := w.AddPlayer("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := up.Mul(math.Cos(1.5 / PlanetR)).Add(north.Mul(math.Sin(1.5 / PlanetR))).Norm()
+	q.pos = dir.Mul(groundRadius(dir, q.radius))
+
+	p.Charge = 1
+	w.doKick(p)
+	if p.Kicks != 1 || q.Kicked != 1 {
+		t.Fatalf("kicker=%d target=%d, want 1/1", p.Kicks, q.Kicked)
+	}
+	if q.Kicks != 0 || p.Kicked != 0 {
+		t.Fatalf("the counters ran both ways: kicker kicked=%d target kicks=%d", p.Kicked, q.Kicks)
+	}
+
+	// and they travel to the client with the rest of the player state
+	var got PState
+	for _, st := range w.Snapshot().P {
+		if st.I == p.ID {
+			got = st
+		}
+	}
+	if got.Ks != 1 || got.Kd != 0 {
+		t.Fatalf("wire state ks=%d kd=%d, want 1/0", got.Ks, got.Kd)
+	}
+}
+
+// Kicking a rock or a sheep is not a duel, and a whiff is not a kick at all.
+func TestKickingPropsAndAirDoNotCount(t *testing.T) {
+	w, p, pr := newTestWorld(t)
+	p.Charge = 1
+	w.doKick(p)
+	if pr.vel.Len() == 0 {
+		t.Fatal("setup: the prop should have been kicked")
+	}
+	if p.Kicks != 0 || p.Kicked != 0 {
+		t.Fatalf("prop kick counted as a duel: %d/%d", p.Kicks, p.Kicked)
+	}
+
+	w.Props = nil
+	w.doKick(p) // nothing in reach
+	if p.Kicks != 0 || p.Kicked != 0 {
+		t.Fatalf("whiff counted as a duel: %d/%d", p.Kicks, p.Kicked)
+	}
+}

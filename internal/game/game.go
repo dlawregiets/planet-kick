@@ -96,6 +96,8 @@ type Player struct {
 	ID     int
 	Name   string
 	Score  int
+	Kicks  int // times this player kicked another player
+	Kicked int // times another player kicked this one
 	Stun   float64
 	Charge float64
 	dir    float64 // charge bar direction, +1 up -1 down
@@ -654,6 +656,10 @@ func (w *World) doKick(p *Player) {
 	t.grounded = false
 	t.airT = 0
 	t.lastKick = p.ID
+	if tPlayer {
+		p.Kicks++
+		w.Players[tid].Kicked++
+	}
 
 	kind := "kick"
 	if mult >= 1.5 {
@@ -733,6 +739,8 @@ type PState struct {
 	A  float64    `json:"a"` // air time
 	C  float64    `json:"c"` // charge 0..1
 	Sc int        `json:"sc"`
+	Ks int        `json:"ks,omitempty"` // kicks landed on other players
+	Kd int        `json:"kd,omitempty"` // kicks taken from other players
 	Tg int        `json:"tg,omitempty"` // what a kick would hit right now
 	Tp bool       `json:"tp,omitempty"` // Tg refers to a player
 }
@@ -767,7 +775,7 @@ func (w *World) Snapshot() Snapshot {
 		_, tid, tPl := w.findTarget(p, facing(p.yaw, p.up()), p.up())
 		s.P = append(s.P, PState{
 			I: id, N: p.Name, P: p.pos.Arr(), Y: r3(p.yaw), S: st,
-			A: r3(p.airT), C: r3(p.Charge), Sc: p.Score, Tg: tid, Tp: tPl,
+			A: r3(p.airT), C: r3(p.Charge), Sc: p.Score, Ks: p.Kicks, Kd: p.Kicked, Tg: tid, Tp: tPl,
 		})
 	}
 	for _, pr := range w.Props {

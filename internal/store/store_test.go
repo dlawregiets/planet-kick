@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 )
@@ -27,7 +28,7 @@ func TestSQLiteRemembersAcrossRestart(t *testing.T) {
 		t.Fatalf("bad new player: %+v", p)
 	}
 
-	if err := st.SaveScore(ctx, p.ID, 420); err != nil {
+	if err := st.SaveStats(ctx, p.ID, 420, 2, 1); err != nil {
 		t.Fatal(err)
 	}
 
@@ -62,8 +63,8 @@ func TestSQLiteRemembersAcrossRestart(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("reload: ok=%v err=%v", ok, err)
 	}
-	if got.Name != "Brave Otter" || got.Score != 420 {
-		t.Fatalf("score did not survive the restart: %+v", got)
+	if got.Name != "Brave Otter" || got.Score != 420 || got.Kicks != 2 || got.Kicked != 1 {
+		t.Fatalf("stats did not survive the restart: %+v", got)
 	}
 }
 
@@ -86,5 +87,62 @@ func TestCreateIsIdempotent(t *testing.T) {
 	}
 	if a.ID != b.ID || b.Name != "First Name" {
 		t.Fatalf("duplicate token made a second player: %+v vs %+v", a, b)
+	}
+}
+
+// The kick counters are as durable as the score, and a database written before
+// they existed gains the columns instead of losing its players.
+func TestSaveStatsSurvivesRestartAndMigrates(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "players.db")
+
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`CREATE TABLE players (
+		id    INTEGER PRIMARY KEY AUTOINCREMENT,
+		token TEXT    NOT NULL UNIQUE,
+		name  TEXT    NOT NULL,
+		score INTEGER NOT NULL DEFAULT 0
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`INSERT INTO players (token, name, score) VALUES ('old', 'Old Timer', 99)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := st.Load(ctx, "old")
+	if err != nil || !ok {
+		t.Fatalf("old player: ok=%v err=%v", ok, err)
+	}
+	if got.Score != 99 || got.Kicks != 0 || got.Kicked != 0 {
+		t.Fatalf("old player after migration: %+v", got)
+	}
+	if err := st.SaveStats(ctx, got.ID, 120, 7, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err = OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	got, ok, err = st.Load(ctx, "old")
+	if err != nil || !ok {
+		t.Fatalf("reload: ok=%v err=%v", ok, err)
+	}
+	if got.Score != 120 || got.Kicks != 7 || got.Kicked != 3 {
+		t.Fatalf("stats did not survive the restart: %+v", got)
 	}
 }

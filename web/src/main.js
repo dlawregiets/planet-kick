@@ -15,6 +15,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 // because every write costs a style recalc on the main thread.
 const hud = {
   score: $('score'),
+  ratio: $('ratio'),
   roster: $('roster'),
   charge: $('charge'),
   fill: $('chargeFill'),
@@ -24,6 +25,7 @@ const hud = {
 let hudChargeOn = null;
 let hudChargeW = '';
 let hudScore = '';
+let hudRatio = '';
 let hudRoster = '';
 
 // Interpolation runs on the server's clock, held ~1.5 snapshot intervals behind
@@ -45,7 +47,7 @@ const S = {
   camDist: 20, // user preference; the flight camera pulls back on top of it
   follow: null,
   charge: 0,
-  players: new Map(), // id -> { name, pos, tgt, yaw, st, air, score }
+  players: new Map(), // id -> { name, pos, tgt, yaw, st, air, score, kicks, kicked }
 };
 
 // shortcut: no client-side prediction, own player is server state smoothed.
@@ -78,7 +80,7 @@ const net = connect({
       let e = S.players.get(p.i);
       if (!e) {
         const v = new THREE.Vector3().fromArray(p.p);
-        e = { name: p.n, pos: v.clone(), tgt: v.clone(), buf: [], yaw: p.y, st: p.s, air: p.a, score: p.sc, tg: p.tg, tp: p.tp };
+        e = { name: p.n, pos: v.clone(), tgt: v.clone(), buf: [], yaw: p.y, st: p.s, air: p.a, score: p.sc, kicks: p.ks || 0, kicked: p.kd || 0, tg: p.tg, tp: p.tp };
         S.players.set(p.i, e);
         view.addPlayer(p.i);
         // spawn straight onto the reported position so nobody flies in
@@ -93,6 +95,8 @@ const net = connect({
       e.st = p.s;
       e.air = p.a;
       e.score = p.sc;
+      e.kicks = p.ks || 0;
+      e.kicked = p.kd || 0;
       e.tg = p.tg;
       e.tp = p.tp;
       if (p.i !== S.me) view.setName(p.i, p.n);
@@ -151,6 +155,11 @@ function updateRoster() {
   if (me && String(me.score) !== hudScore) {
     hudScore = String(me.score);
     hud.score.textContent = hudScore;
+  }
+  const ratio = me ? `${me.kicks}:${me.kicked}` : '';
+  if (ratio !== hudRatio) {
+    hudRatio = ratio;
+    hud.ratio.textContent = ratio;
   }
   const rows = [...S.players.entries()]
     .sort((a, b) => b[1].score - a[1].score)

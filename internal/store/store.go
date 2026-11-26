@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	// pure Go sqlite driver: no cgo, so `go build` stays trivial
 	_ "modernc.org/sqlite"
@@ -15,10 +16,12 @@ import (
 
 // Player is the durable part of a player: who they are and what they scored.
 type Player struct {
-	ID    int64
-	Token string
-	Name  string
-	Score int
+	ID     int64
+	Token  string
+	Name   string
+	Score  int
+	Kicks  int // times they kicked another player
+	Kicked int // times another player kicked them
 }
 
 type Store interface {
@@ -27,16 +30,18 @@ type Store interface {
 	// Create registers a new player, or returns the existing one if the token
 	// is already taken.
 	Create(ctx context.Context, token, name string) (Player, error)
-	SaveScore(ctx context.Context, id int64, score int) error
+	SaveStats(ctx context.Context, id int64, score, kicks, kicked int) error
 	Close() error
 }
 
 const schema = `
 CREATE TABLE IF NOT EXISTS players (
-	id    INTEGER PRIMARY KEY AUTOINCREMENT,
-	token TEXT    NOT NULL UNIQUE,
-	name  TEXT    NOT NULL,
-	score INTEGER NOT NULL DEFAULT 0
+	id     INTEGER PRIMARY KEY AUTOINCREMENT,
+	token  TEXT    NOT NULL UNIQUE,
+	name   TEXT    NOT NULL,
+	score  INTEGER NOT NULL DEFAULT 0,
+	kicks  INTEGER NOT NULL DEFAULT 0,
+	kicked INTEGER NOT NULL DEFAULT 0
 );`
 
 type SQLite struct{ db *sql.DB }
@@ -76,14 +81,24 @@ func OpenSQLite(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
+	// kick counters came later, so databases made before them need the columns
+	// added. sqlite has no ADD COLUMN IF NOT EXISTS, so on a fresh database the
+	// duplicate-column error is the expected case.
+	for _, col := range []string{"kicks", "kicked"} {
+		_, err := db.Exec(`ALTER TABLE players ADD COLUMN ` + col + ` INTEGER NOT NULL DEFAULT 0`)
+		if err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			db.Close()
+			return nil, fmt.Errorf("migrate %s: %w", col, err)
+		}
+	}
 	return &SQLite{db: db}, nil
 }
 
 func (s *SQLite) Load(ctx context.Context, token string) (Player, bool, error) {
 	var p Player
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, token, name, score FROM players WHERE token = ?`, token).
-		Scan(&p.ID, &p.Token, &p.Name, &p.Score)
+		`SELECT id, token, name, score, kicks, kicked FROM players WHERE token = ?`, token).
+		Scan(&p.ID, &p.Token, &p.Name, &p.Score, &p.Kicks, &p.Kicked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Player{}, false, nil
 	}
@@ -110,8 +125,9 @@ func (s *SQLite) Create(ctx context.Context, token, name string) (Player, error)
 	return p, nil
 }
 
-func (s *SQLite) SaveScore(ctx context.Context, id int64, score int) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE players SET score = ? WHERE id = ?`, score, id)
+func (s *SQLite) SaveStats(ctx context.Context, id int64, score, kicks, kicked int) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE players SET score = ?, kicks = ?, kicked = ? WHERE id = ?`, score, kicks, kicked, id)
 	return err
 }
 
