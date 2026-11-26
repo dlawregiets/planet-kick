@@ -131,7 +131,6 @@ type Event struct {
 }
 
 type World struct {
-	T       float64
 	Tick    uint64
 	Players map[int]*Player
 	order   []int
@@ -341,7 +340,6 @@ func (w *World) SetInput(id int, in Input) {
 // --- simulation ----------------------------------------------------------
 
 func (w *World) Step(dt float64) {
-	w.T += dt
 	w.Tick++
 	for _, id := range w.order {
 		w.stepPlayer(w.Players[id], dt)
@@ -588,7 +586,6 @@ func (w *World) hit(a, b *body, speed float64) {
 	}
 	pts := int(math.Round(ChainBase + speed*1.5))
 	k.Score += pts
-	w.Events = append(w.Events, Event{K: "chain", P: b.pos.Arr(), V: float64(pts), ID: k.ID})
 }
 
 // integrate advances one body. It reports the tick the body touched the ground,
@@ -713,9 +710,6 @@ func (w *World) findTarget(p *Player, fwd, up V3) (*body, int, bool) {
 func (w *World) onLand(b *body) {
 	at := b.airT
 	b.airT = 0
-	if at > 0.15 && inWater(b.pos.Norm()) {
-		w.Events = append(w.Events, Event{K: "splash", P: b.pos.Arr()})
-	}
 	if b.lastKick == 0 || at < 0.5 {
 		b.lastKick = 0
 		return

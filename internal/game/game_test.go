@@ -1,6 +1,7 @@
 package game
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -79,7 +80,7 @@ func TestEverythingComesBackDown(t *testing.T) {
 
 	dt := 1.0 / TickRate
 	peak := 0.0
-	landedAt := -1.0
+	landed := false
 	for i := 0; i < TickRate*40; i++ {
 		// hammer it in mid air a few times to try to push it past escape
 		// velocity, but only while it is actually in kick range
@@ -91,11 +92,11 @@ func TestEverythingComesBackDown(t *testing.T) {
 		w.Step(dt)
 		peak = math.Max(peak, pr.pos.Len()-PlanetR)
 		if pr.grounded && i > 5 {
-			landedAt = w.T
+			landed = true
 			break
 		}
 	}
-	if landedAt < 0 {
+	if !landed {
 		t.Fatal("prop never came back down")
 	}
 	if peak < 10 {
@@ -286,14 +287,8 @@ func TestChainHitPuntsAndScores(t *testing.T) {
 	w.Props = []*Prop{a, b}
 
 	before := p.Score
-	chained := 0
 	for i := 0; i < TickRate*3; i++ {
 		w.Step(1.0 / TickRate)
-		for _, ev := range w.Events {
-			if ev.K == "chain" {
-				chained++
-			}
-		}
 		if b.vel.Len() > 5 {
 			break
 		}
@@ -303,9 +298,6 @@ func TestChainHitPuntsAndScores(t *testing.T) {
 	}
 	if p.Score <= before {
 		t.Fatal("chain hit paid nothing")
-	}
-	if chained == 0 {
-		t.Fatal("no chain event for the client")
 	}
 }
 
@@ -523,5 +515,23 @@ func TestKickingPropsAndAirDoNotCount(t *testing.T) {
 	w.doKick(p) // nothing in reach
 	if p.Kicks != 0 || p.Kicked != 0 {
 		t.Fatalf("whiff counted as a duel: %d/%d", p.Kicks, p.Kicked)
+	}
+}
+
+// A hostile or broken client can send any float the JSON decoder accepts. The
+// sim must stay finite and the snapshot must keep marshalling, or one bad
+// message stops the broadcast to every client.
+func TestExtremeInputStaysFinite(t *testing.T) {
+	w, p, _ := newTestWorld(t)
+	w.Props = nil
+	for i := 0; i < 300; i++ {
+		w.SetInput(p.ID, Input{Move: V3{X: 1e308, Y: 1e308, Z: -1e308}, Kick: i%60 == 0})
+		w.Step(1.0 / TickRate)
+		if l := p.pos.Len(); math.IsNaN(l) || math.IsInf(l, 0) {
+			t.Fatalf("tick %d: position went non-finite: %+v", i, p.pos)
+		}
+	}
+	if _, err := json.Marshal(w.Snapshot()); err != nil {
+		t.Fatalf("snapshot does not marshal after extreme input: %v", err)
 	}
 }

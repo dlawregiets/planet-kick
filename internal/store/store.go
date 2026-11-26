@@ -1,6 +1,5 @@
 // Package store is the only place in the game that knows about persistence.
-// Everything else talks to the Store interface, so swapping sqlite for
-// Postgres (or anything else) never touches game or server code.
+// main.go talks to *SQLite directly; a different backend means a new type here.
 package store
 
 import (
@@ -8,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	// pure Go sqlite driver: no cgo, so `go build` stays trivial
 	_ "modernc.org/sqlite"
@@ -22,16 +20,6 @@ type Player struct {
 	Score  int
 	Kicks  int // times they kicked another player
 	Kicked int // times another player kicked them
-}
-
-type Store interface {
-	// Load returns the player for a browser token, if it exists.
-	Load(ctx context.Context, token string) (Player, bool, error)
-	// Create registers a new player, or returns the existing one if the token
-	// is already taken.
-	Create(ctx context.Context, token, name string) (Player, error)
-	SaveStats(ctx context.Context, id int64, score, kicks, kicked int) error
-	Close() error
 }
 
 const schema = `
@@ -82,16 +70,42 @@ func OpenSQLite(path string) (*SQLite, error) {
 		return nil, fmt.Errorf("schema: %w", err)
 	}
 	// kick counters came later, so databases made before them need the columns
-	// added. sqlite has no ADD COLUMN IF NOT EXISTS, so on a fresh database the
-	// duplicate-column error is the expected case.
+	// added. Ask the table itself instead of matching the driver's error text.
 	for _, col := range []string{"kicks", "kicked"} {
-		_, err := db.Exec(`ALTER TABLE players ADD COLUMN ` + col + ` INTEGER NOT NULL DEFAULT 0`)
-		if err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		has, err := hasColumn(db, col)
+		if err != nil {
 			db.Close()
-			return nil, fmt.Errorf("migrate %s: %w", col, err)
+			return nil, fmt.Errorf("migrate: %w", err)
+		}
+		if !has {
+			if _, err := db.Exec(`ALTER TABLE players ADD COLUMN ` + col + ` INTEGER NOT NULL DEFAULT 0`); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("migrate %s: %w", col, err)
+			}
 		}
 	}
 	return &SQLite{db: db}, nil
+}
+
+// hasColumn reports whether the players table already has the column.
+func hasColumn(db *sql.DB, col string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(players)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == col {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *SQLite) Load(ctx context.Context, token string) (Player, bool, error) {

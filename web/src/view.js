@@ -357,7 +357,10 @@ export function createView(canvas) {
     waterLevel = w.water ?? -0.55;
     makePlanet(w.r);
     for (const e of props.values()) scene.remove(e.mesh);
-    for (const e of players.values()) scene.remove(e.mesh);
+    for (const e of players.values()) {
+      scene.remove(e.mesh);
+      if (e.label) scene.remove(e.label); // a reconnect must not leak name tags
+    }
     props.clear();
     players.clear();
     for (const d of w.props) addProp(d);

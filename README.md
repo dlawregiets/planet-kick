@@ -59,8 +59,8 @@ internal/store/store.go     Store interface + sqlite implementation (WAL, one wr
   bowls are wet); wading slows you to 55% speed, and props are only planted on
   dry ground.
 - **Persistence.** `internal/store` is the only package that knows about a
-  database. `Store` is three methods (`Load`, `Create`, `SaveScore`); swapping
-  sqlite for Postgres means writing one file. Scores are queued off the tick
+  database. `main.go` holds a `*store.SQLite`; a different backend means a new
+  type in that one file. Scores and kick stats are queued off the tick
   thread and written only when they change.
 - **Smooth motion.** The client renders ~50ms behind the newest snapshot and
   interpolates between the two samples that bracket that instant. Sample times

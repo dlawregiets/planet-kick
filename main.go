@@ -62,6 +62,9 @@ func (c *client) readLoop() {
 
 func (c *client) writeLoop() {
 	for b := range c.out {
+		// a phone that slept or lost wifi must not hold its slot forever:
+		// without a deadline the write blocks and the server fills with ghosts
+		c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if err := c.ws.WriteMessage(websocket.TextMessage, b); err != nil {
 			return
 		}
@@ -95,7 +98,7 @@ type hub struct {
 	mu    sync.Mutex
 	w     *game.World
 	cs    map[int]*client
-	store store.Store
+	db    *store.SQLite
 	saves chan statsUpdate
 }
 
@@ -112,12 +115,16 @@ func (h *hub) run() {
 			h.w.SetInput(id, in)
 		}
 		h.w.Step(dt)
-		// persist only when the number actually changed; the writer goroutine
-		// keeps a slow disk out of the tick
+		// persist only when a number actually changed; the writer goroutine
+		// keeps a slow disk out of the tick. The send never blocks: if the
+		// writer is behind, acct is left stale and the next tick resends.
 		for id, c := range h.cs {
 			if p, ok := h.w.Players[id]; ok && (p.Score != c.acct.Score || p.Kicks != c.acct.Kicks || p.Kicked != c.acct.Kicked) {
-				c.acct.Score, c.acct.Kicks, c.acct.Kicked = p.Score, p.Kicks, p.Kicked
-				h.saves <- statsUpdate{id: c.acct.ID, score: p.Score, kicks: p.Kicks, kicked: p.Kicked}
+				select {
+				case h.saves <- statsUpdate{id: c.acct.ID, score: p.Score, kicks: p.Kicks, kicked: p.Kicked}:
+					c.acct.Score, c.acct.Kicks, c.acct.Kicked = p.Score, p.Kicks, p.Kicked
+				default:
+				}
 			}
 		}
 		snap, err := json.Marshal(h.w.Snapshot())
@@ -165,11 +172,12 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	p, err := h.w.AddPlayer(acct.Name)
 	if err != nil {
+		online := len(h.cs)
 		h.mu.Unlock()
 		// say why, or the browser just retries silently forever
 		ws.WriteMessage(websocket.TextMessage, []byte(`{"t":"full"}`))
 		ws.Close()
-		log.Printf("refused %q: %v (%d online)", acct.Name, err, len(h.cs))
+		log.Printf("refused %q: %v (%d online)", acct.Name, err, online)
 		return
 	}
 	p.Score = acct.Score
@@ -177,9 +185,10 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 	c := &client{id: p.ID, ws: ws, out: make(chan []byte, 32), acct: acct}
 	h.cs[p.ID] = c
 	welcome := h.w.Welcome(p.ID)
+	online := len(h.cs)
 	h.mu.Unlock()
 
-	log.Printf("join %d %q score=%d (%d online)", p.ID, p.Name, p.Score, len(h.cs))
+	log.Printf("join %d %q score=%d (%d online)", p.ID, p.Name, p.Score, online)
 	go c.writeLoop()
 	c.send(welcome)
 	c.readLoop()
@@ -187,8 +196,9 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	delete(h.cs, p.ID)
 	h.w.RemovePlayer(p.ID)
+	online = len(h.cs)
 	h.mu.Unlock()
-	log.Printf("left %d (%d online)", p.ID, len(h.cs))
+	log.Printf("left %d (%d online)", p.ID, online)
 }
 
 // player resolves a browser token to its durable player record, creating one
@@ -196,11 +206,11 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 func (h *hub) player(token string) (store.Player, error) {
 	ctx := context.Background()
 	token = normalizeToken(token)
-	p, ok, err := h.store.Load(ctx, token)
+	p, ok, err := h.db.Load(ctx, token)
 	if err != nil || ok {
 		return p, err
 	}
-	return h.store.Create(ctx, token, randomName())
+	return h.db.Create(ctx, token, randomName())
 }
 
 // normalizeToken accepts the browser's hex token and replaces anything else.
@@ -233,10 +243,10 @@ func randomName() string {
 }
 
 // saveStats drains score and kick updates off the tick thread.
-func saveStats(st store.Store, ch <-chan statsUpdate) {
+func saveStats(db *store.SQLite, ch <-chan statsUpdate) {
 	ctx := context.Background()
 	for u := range ch {
-		if err := st.SaveStats(ctx, u.id, u.score, u.kicks, u.kicked); err != nil {
+		if err := db.SaveStats(ctx, u.id, u.score, u.kicks, u.kicked); err != nil {
 			log.Printf("save stats for %d: %v", u.id, err)
 		}
 	}
@@ -255,7 +265,7 @@ func main() {
 	}
 	defer st.Close()
 
-	h := &hub{w: game.NewWorld(*seed), cs: map[int]*client{}, store: st, saves: make(chan statsUpdate, 256)}
+	h := &hub{w: game.NewWorld(*seed), cs: map[int]*client{}, db: st, saves: make(chan statsUpdate, 256)}
 	go saveStats(st, h.saves)
 	go h.run()
 
