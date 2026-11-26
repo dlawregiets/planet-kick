@@ -13,6 +13,9 @@ go run . -addr :9000 -seed 42
 go run . -db /tmp/pk.db        # pick the sqlite file ("" = in memory)
 ```
 
+Or with make: `make` (runs the server, `ADDR=:9000 SEED=42` to change),
+`make build`, `make test`, `make race`, `make check` (gofmt + vet + tests + js).
+
 Players are remembered: the browser keeps a random token in `localStorage`, and
 the server looks up the name and total score for it. Refresh the page or
 restart the server and you come back as the same animal with the same score.
