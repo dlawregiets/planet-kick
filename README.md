@@ -5,6 +5,18 @@ Hold the kick to charge, release inside the green zone for a **PERFECT** hit.
 Run speed + timing decide how far they go — every flight is real ballistics, so
 longer hang time means more points for whoever kicked it.
 
+> ## ⚠️ Vibe coded
+>
+> This was almost entirely written by an AI agent, directed by a human who said
+> "funny sheep, wants to be kickable" and then argued with it about lerp. Nobody
+> has audited it. There is no authentication (a browser token *is* your player),
+> no anti-cheat, no rate limiting, no fuzzing, and the tests cover the physics
+> and the snapshot filter, not the sockets. Expect weird edge cases, and read the
+> code before you trust it with anything.
+>
+> **Run it on your LAN, or behind a VPN or a reverse proxy you control. Do not
+> put it on the open internet.** No warranty, no support, no promises.
+
 ## Run it
 
 ```bash
@@ -171,3 +183,9 @@ Targeted at tablets, which are fill-rate bound:
 - Player coats come from a fixed palette (no greens) so you never blend into the
   planet; `window.PK` in the console exposes the client state for poking at.
 - Props respawn at their spawn point 12s after they come to rest.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE). Copyright 2026 Doug Steigerwald.
+
+three.js comes from a CDN rather than this repo; it is MIT licensed.
