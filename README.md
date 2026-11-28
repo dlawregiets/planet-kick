@@ -17,6 +17,18 @@ longer hang time means more points for whoever kicked it.
 > **Run it on your LAN, or behind a VPN or a reverse proxy you control. Do not
 > put it on the open internet.** No warranty, no support, no promises.
 
+## Screenshots
+
+![a player standing in a prop field on the planet](docs/screenshots/gameplay.png)
+
+Charging a kick, with the aim ring on the target and the bar running towards the green:
+
+![holding the kick, the charge bar filling towards the green zone](docs/screenshots/charge.png)
+
+The planet from orbit — that is the whole playfield:
+
+![the whole planet seen from far above](docs/screenshots/planet.png)
+
 ## Run it
 
 ```bash
