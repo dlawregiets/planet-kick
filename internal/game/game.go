@@ -642,7 +642,7 @@ func (w *World) doKick(p *Player) {
 
 	t, tid, tPlayer := w.findTarget(p, fwd, up)
 	if t == nil {
-		w.Events = append(w.Events, Event{K: "whiff", P: p.pos.Add(fwd.Mul(3)).Arr()})
+		w.Events = append(w.Events, Event{K: "whiff", P: p.pos.Add(fwd.Mul(3)).Arr(), ID: p.ID})
 		return
 	}
 

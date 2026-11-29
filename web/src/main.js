@@ -126,16 +126,22 @@ const nowSec = () => performance.now() / 1000;
 
 function handleEvent(ev) {
   const at = new THREE.Vector3().fromArray(ev.p);
+  // other players' swipes are their business: nothing of theirs pops on your
+  // screen, only the landing does (it is a popup in the world, not a banner)
+  const mine = ev.id === S.me;
+  if (ev.k === 'score') {
+    view.popup(at, `+${ev.v}`, '#ffd93d');
+    if (mine) toast(`+${ev.v} points!`);
+    return;
+  }
+  if (!mine) return;
   if (ev.k === 'perfect' || ev.k === 'kick') {
     // watch your own kicks fly: the camera pulls back while they are up there
-    if (ev.id === S.me) S.follow = { o: ev.o, player: !!ev.pl, until: performance.now() + 20000 };
+    S.follow = { o: ev.o, player: !!ev.pl, until: performance.now() + 20000 };
   }
   if (ev.k === 'perfect') view.popup(at, 'PERFECT!', '#6cf27a');
   else if (ev.k === 'kick') view.popup(at, 'POW!', '#ffd93d');
-  else if (ev.k === 'score') {
-    view.popup(at, `+${ev.v}`, '#ffd93d');
-    if (ev.id === S.me) toast(`+${ev.v} points!`);
-  } else if (ev.k === 'whiff') view.popup(at, 'swish', '#c8d2ff');
+  else if (ev.k === 'whiff') view.popup(at, 'swish', '#c8d2ff');
 }
 
 let toastTimer = 0;
