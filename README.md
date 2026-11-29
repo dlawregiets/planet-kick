@@ -19,7 +19,7 @@ longer hang time means more points for whoever kicked it.
 
 ## Screenshots
 
-![gameplay: running at a prop, charging the kick, kicking it into the sky and scoring](docs/screenshots/gameplay.gif)
+<video src="https://github.com/user-attachments/assets/54c276f2-e5d5-4865-b8d9-8829b3247da0">
 
 Charging a kick, with the aim ring on the target and the bar running towards the green:
 
