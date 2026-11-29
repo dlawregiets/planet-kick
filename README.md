@@ -7,8 +7,7 @@ longer hang time means more points for whoever kicked it.
 
 > ## ⚠️ Vibe coded
 >
-> This was almost entirely written by an AI agent, directed by a human who said
-> "funny sheep, wants to be kickable" and then argued with it about lerp. Nobody
+> This was almost entirely written by an AI agent. Nobody
 > has audited it. There is no authentication (a browser token *is* your player),
 > no anti-cheat, no rate limiting, no fuzzing, and the tests cover the physics
 > and the snapshot filter, not the sockets. Expect weird edge cases, and read the
@@ -19,7 +18,8 @@ longer hang time means more points for whoever kicked it.
 
 ## Screenshots
 
-<video src="https://github.com/user-attachments/assets/54c276f2-e5d5-4865-b8d9-8829b3247da0">
+[Gameplay](https://github.com/user-attachments/assets/24e22b45-de92-42d4-803a-f4c9393265e4)
+
 
 Charging a kick, with the aim ring on the target and the bar running towards the green:
 
