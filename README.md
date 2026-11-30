@@ -5,6 +5,11 @@ Hold the kick to charge, release inside the green zone for a **PERFECT** hit.
 Run speed + timing decide how far they go — every flight is real ballistics, so
 longer hang time means more points for whoever kicked it.
 
+## About
+
+This is an attempt to lazily steer a LLM into creating a web based multiplayer game
+with a backend in Go.
+
 > ## ⚠️ Vibe coded
 >
 > This was almost entirely written by an AI agent. Nobody
