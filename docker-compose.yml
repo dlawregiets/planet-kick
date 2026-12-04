@@ -1,0 +1,13 @@
+services:
+  planetkick:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - planetkick-data:/data
+    restart: unless-stopped
+    # Seed and port overrides, e.g.:
+    # command: ["-addr", ":8080", "-web", "/web", "-db", "/data/planetkick.db", "-seed", "42"]
+
+volumes:
+  planetkick-data:
